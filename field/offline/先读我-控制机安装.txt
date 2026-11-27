@@ -1,0 +1,31 @@
+ArtCapture 0.1.2 · Windows 10 控制机离线安装
+
+把整个 ZIP 解压到控制机的本地目录。安装前结束正在进行的采集。两个原厂安装入口都在 installers 文件夹里。
+
+一、检查已有环境
+双击根目录“现场验收.cmd”，选 1。若 .NET Framework Release 达到 528040，跳过第二步。如果运行库也通过、ArtDMC 能看到实体卡，并且菜单 5 可以打开对应资源，直接用菜单 2 启动真实采集。
+
+二、安装 .NET Framework 4.8
+双击 installers\NDP48-x86-x64-AllOS-ENU.exe，按微软向导安装。该文件同时支持 x86 和 x64。根据提示重启，之后再继续。
+
+三、安装阿尔泰驱动、运行库及 ArtDMC
+使用有安装权限的账户，双击 installers\ART-SCOPE_1_56_0072.exe，按提示完成官方向导。若有组件选择，保留设备驱动、ART-SCOPE 运行库及 ArtDMC（设备管理配置工具）。已有可用的厂商安装时可直接验证原环境。若向导提示重启，保存工作后重启控制机。
+
+四、核对实体卡并启动
+打开 ArtDMC 并刷新设备，核对 PXIe8586 / PXIe8586-D0 的数量、槽位、资源名。关闭占用板卡的测试面板，再运行“现场验收.cmd”。菜单 1 检查 .NET 和匹配位数的运行库，菜单 5 按输入的 DMC 资源名逐张打开并关闭，菜单 2 启动真实采集。完整采集步骤见同目录“现场试机步骤.md”。
+
+命令行操作
+也可以在解压目录打开管理员 PowerShell。按前述步骤，仅对缺少的组件分别执行以下命令，每个命令都会等待该安装向导结束。
+
+Start-Process -Wait -FilePath ".\installers\NDP48-x86-x64-AllOS-ENU.exe"
+Start-Process -Wait -FilePath ".\installers\ART-SCOPE_1_56_0072.exe"
+
+安装来源及完整性
+.NET Framework 4.8 来自微软官方离线下载，已验证 Microsoft Corporation 数字签名。
+https://go.microsoft.com/fwlink/?LinkId=2088631
+SHA-256  0A3A390C47E639D0F7FC65B21195FEE6B7F65B066F80F70C60FAB191D14B7E40
+
+ART-SCOPE 来自阿尔泰 PXIe8586 产品页的驱动下载。安装包版本为 1.56.0072。厂商外层安装 EXE 未附 Authenticode 签名，发布时已与项目保存的原厂 ZIP 核对。
+https://www.art-control.com/productShow_1775.html
+https://www.art-control.com/FileUPLoad/DownLoadFile/ART-SCOPE_1_56_0072.zip
+SHA-256  B05054CBA56A0AB0CD12472A69E2DACE87FEF10F9C4E57812D69E6047DCB150D

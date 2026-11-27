@@ -1,0 +1,21 @@
+LIBRARY ART_SCOPE.dll
+
+EXPORTS
+ArtScope_AcquisitionStatus
+ArtScope_ActualNumWfms
+ArtScope_ActualRecordLength
+ArtScope_Close
+ArtScope_ConfigureAcquisitionMode
+ArtScope_ConfigureClock
+ArtScope_ConfigureHorizontalTiming
+ArtScope_ConfigureTriggerDigital
+ArtScope_ConfigureTriggerEdge
+ArtScope_ConfigureTriggerSyncSrc
+ArtScope_ConfigureVertical
+ArtScope_FetchVoltage
+ArtScope_GetDeviceEEPInfo
+ArtScope_InitiateAcquisition
+ArtScope_ReleaseAcquisition
+ArtScope_StartAcquisition
+ArtScope_StopAcquisition
+ArtScope_init

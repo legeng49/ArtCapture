@@ -1,0 +1,151 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <ProjectGuid>{7C2B1E4A-6F0D-4C3A-9B11-2A6E0C5D1011}</ProjectGuid>
+    <OutputType>WinExe</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>ArtCapture</RootNamespace>
+    <AssemblyName>ArtCapture</AssemblyName>
+    <TargetFrameworkIdentifier>.NETFramework</TargetFrameworkIdentifier>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <BypassFrameworkInstallChecks>true</BypassFrameworkInstallChecks>
+    <NoStdLib>true</NoStdLib>
+    <CodePage>65001</CodePage>
+    <Utf8Output>true</Utf8Output>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateSerializationAssemblies>Off</GenerateSerializationAssemblies>
+    <AppConfig>App.config</AppConfig>
+    <ApplicationManifest>Properties\app.manifest</ApplicationManifest>
+    <OfficialFrameworkRoot>$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\</OfficialFrameworkRoot>
+    <LocalFrameworkRoot>$(MSBuildProjectDirectory)\..\..\refs\pkg\build\</LocalFrameworkRoot>
+    <Net48RefDir Condition="Exists('$(OfficialFrameworkRoot).NETFramework\v4.8\System.Windows.Forms.dll')">$(OfficialFrameworkRoot).NETFramework\v4.8\</Net48RefDir>
+    <Net48RefDir Condition="'$(Net48RefDir)' == ''">$(LocalFrameworkRoot).NETFramework\v4.8\</Net48RefDir>
+    <TargetFrameworkRootPath Condition="Exists('$(OfficialFrameworkRoot).NETFramework\v4.8\System.Windows.Forms.dll')">$(OfficialFrameworkRoot)</TargetFrameworkRootPath>
+    <TargetFrameworkRootPath Condition="'$(TargetFrameworkRootPath)' == ''">$(LocalFrameworkRoot)</TargetFrameworkRootPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)' == 'x64'">
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup>
+    <OutputPath>..\..\build\$(Platform)\$(Configuration)\</OutputPath>
+    <IntermediateOutputPath>..\..\build\obj\$(Platform)\$(Configuration)\</IntermediateOutputPath>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="mscorlib">
+      <HintPath>$(Net48RefDir)mscorlib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System">
+      <HintPath>$(Net48RefDir)System.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Core">
+      <HintPath>$(Net48RefDir)System.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Configuration">
+      <HintPath>$(Net48RefDir)System.Configuration.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Runtime.Serialization">
+      <HintPath>$(Net48RefDir)System.Runtime.Serialization.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Xml">
+      <HintPath>$(Net48RefDir)System.Xml.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Drawing">
+      <HintPath>$(Net48RefDir)System.Drawing.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Windows.Forms">
+      <HintPath>$(Net48RefDir)System.Windows.Forms.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Accessibility">
+      <HintPath>$(Net48RefDir)Accessibility.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UIAutomationClient">
+      <HintPath>$(Net48RefDir)UIAutomationClient.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UIAutomationTypes">
+      <HintPath>$(Net48RefDir)UIAutomationTypes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="WindowsBase">
+      <HintPath>$(Net48RefDir)WindowsBase.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Management">
+      <HintPath>$(Net48RefDir)System.Management.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="LaunchRequest.cs" />
+    <Compile Include="AppSession.cs" />
+    <Compile Include="DeviceProbe.cs" />
+    <Compile Include="StationProfile.cs" />
+    <Compile Include="DeviceDiscovery.cs" />
+    <Compile Include="DmcResources.cs" />
+    <Compile Include="DmcHardwareRefresh.cs" />
+    <Compile Include="AcquisitionTypes.cs" />
+    <Compile Include="SampleExtrema.cs" />
+    <Compile Include="AcquisitionTrace.cs" />
+    <Compile Include="SimulatedBackend.cs" />
+    <Compile Include="RoundController.cs" />
+    <Compile Include="CsvExport.cs" />
+    <Compile Include="CsvImport.cs" />
+    <Compile Include="CsvTimingMetadata.cs" />
+    <Compile Include="PresetStore.cs" />
+    <Compile Include="MainForm.Presets.cs" />
+    <Compile Include="MainForm.Sampling.cs" />
+    <Compile Include="MainForm.Workflow.cs" />
+    <Compile Include="SdkBackend.cs" />
+    <Compile Include="HardwareRound.cs" />
+    <Compile Include="NativeArtScope.cs" />
+    <Compile Include="UiTheme.cs" />
+    <Compile Include="UiControls.cs" />
+    <Compile Include="WavePngExport.cs" />
+    <Compile Include="WaveFrame.Compare.cs" />
+    <Compile Include="OverlayWavePanel.cs" />
+    <Compile Include="MainForm.Compare.cs" />
+    <Compile Include="WaveFrame.cs" />
+    <Compile Include="MainForm.Layout.cs" />
+    <Compile Include="MainForm.cs" />
+    <Compile Include="MainForm.Acquisition.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+    <None Include="Properties\app.manifest" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="ValidateArchitecture" BeforeTargets="PrepareForBuild" Condition="'$(Platform)' != 'x64'">
+    <Error Text="ArtCapture supports only the x64 platform." />
+  </Target>
+  <Target Name="PrintFramework" BeforeTargets="Build">
+    <Message Importance="high" Text="ArtCapture reference assemblies: $(Net48RefDir)" />
+  </Target>
+</Project>

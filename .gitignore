@@ -1,0 +1,32 @@
+# Only publish the project, its tests, and the documentation selected below.
+/*
+!/.gitignore
+!/README.md
+!/ArtCapture.sln
+!/试机说明.txt
+!/src/
+!/scripts/
+!/field/
+!/docs/
+!/sdk-test/
+/sdk-test/*
+!/sdk-test/ART_SCOPE.def
+!/sdk-test/scope_test.c
+!/sdk-test/ART_SCOPE.dll
+
+# Generated data and machine-local files must not enter the repository.
+**/obj/
+**/bin/
+**/.vs/
+**/AcquisitionLogs/
+**/FieldChecks/
+*.user
+*.suo
+*.pdb
+*.csv
+*.artcapture.json
+identity-*.json
+*.log
+*.zip
+*.nupkg
+*.lnk

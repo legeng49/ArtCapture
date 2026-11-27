@@ -1,0 +1,22 @@
+ArtCapture 板卡身份检测工具 1.1
+
+完整解压压缩包。在控制机结束采集并退出 ArtCapture，关闭阿尔泰测试面板。
+第一次关闭 ArtDMC，双击“检测板卡.cmd”。默认逐张查询 Dev1 至 Dev5。
+四卡或自定义别名可在解压目录打开命令提示符，运行例如
+    检测板卡.cmd -Resources "Dev1,Dev2,Dev3,Dev4"
+控制机需要 Windows 10/11 x64、64 位 Windows PowerShell 5.1、.NET Framework 4.8 或更高版本，以及 64 位 ART-SCOPE 运行库。
+
+同样条件再双击一次，观察相同资源的返回值是否稳定。
+第三次打开 ArtDMC 并展开“设备和接口”，保持测试面板关闭，再运行工具。
+三次使用相同的卡、槽位及资源名。第三份报告会尝试记录 DMC 设备树中的型号，作为独立对照。
+每次运行结束后，“检测板卡.cmd”旁会出现一份新的 identity-*.json。直接把三份 JSON 一并带回开发机。
+工具目录无法写入时，按 Win+R 输入 %LOCALAPPDATA%\ArtCapture\IdentityChecks 取回原始报告。
+DmcTreeModels 若为空，另附 DMC 左侧设备列表截图。
+
+报告中 Cards 含每个指定资源的打开、系列查询、关闭、EEP 查询返回码。SeriesOutputRaw 是输出缓冲的原始值，
+查询前预置为 4294967295。SeriesKey 和 SeriesKeyHex 只记录成功且覆盖该预置值的结果。0 是有效候选键。
+EEP 的头文件和软件手册对返回值的表述有差异，报告同时保存带符号返回码、十六进制位模式及原始版本字段。
+SysDriverRaw 为 EEP 中的系统驱动值，RuntimeFileVersion 为 SDK DLL 文件版本。空值表示未取得；
+EEP 输出缓冲以零初始化，全零结果须对照 DMC。WindowsDriverCandidates 是 Windows 的独立设备列表，
+列表顺序不表示与 Dev1～Dev5 的对应关系。工具不根据键值选择型号或量程。
+State 与 ActiveResource 可用于定位中途退出的位置。检测工具仅调用设备打开、信息查询和关闭接口。
