@@ -104,8 +104,8 @@ namespace ArtCapture
                 release.Page = Trusted(new Uri(release.html_url), endpoint);
                 if (endpoint.Scheme == "https" && !release.Page.AbsoluteUri.StartsWith(Releases + "/", StringComparison.Ordinal))
                     throw new InvalidDataException("发布页面不属于项目。");
-                release.Package = Trusted(new Uri(release.assets.Single(a => a.name == ZipName).browser_download_url), endpoint);
-                release.Sums = Trusted(new Uri(release.assets.Single(a => a.name == "SHA256SUMS.txt").browser_download_url), endpoint);
+                release.Package = AssetUrl(release, ZipName, endpoint);
+                release.Sums = AssetUrl(release, "SHA256SUMS.txt", endpoint);
                 if(endpoint.Scheme=="https")
                 {
                     string prefix=Releases+"/download/"+release.tag_name+"/";
@@ -115,6 +115,15 @@ namespace ArtCapture
                 return release;
             }
         }
+        static Uri AssetUrl(ReleaseInfo release, string name, Uri endpoint)
+        {
+            var matches = (release.assets ?? new ReleaseAsset[0]).Where(a => a != null && a.name == name).ToArray();
+            Uri uri;
+            if (matches.Length != 1 || !Uri.TryCreate(matches[0].browser_download_url, UriKind.Absolute, out uri))
+                throw new InvalidDataException("请检查正式版 " + release.tag_name + " 的附件 " + name + " 是否已正确上传。");
+            return Trusted(uri, endpoint);
+        }
+
         internal static string Stage(ReleaseInfo release, string root)
         {
             var dir = Path.Combine(root, release.Version.ToString(), Guid.NewGuid().ToString("N"));
@@ -163,8 +172,11 @@ namespace ArtCapture
                 }
             }
             var exe = Path.Combine(dest, Files[0]);
-            if (AssemblyName.GetAssemblyName(exe).ProcessorArchitecture != ProcessorArchitecture.Amd64 ||
-                new Version(FileVersionInfo.GetVersionInfo(exe).FileVersion) != version)
+            var assembly = AssemblyName.GetAssemblyName(exe);
+            var file = FileVersionInfo.GetVersionInfo(exe);
+            var fileVersion = new Version(file.FileMajorPart, file.FileMinorPart, file.FileBuildPart, file.FilePrivatePart);
+            if (assembly.ProcessorArchitecture != ProcessorArchitecture.Amd64 ||
+                assembly.Version != version || fileVersion != version)
                 throw new InvalidDataException("更新文件架构或版本不匹配。");
         }
 
@@ -176,6 +188,11 @@ namespace ArtCapture
         }
 
         internal static void Install(string stage, string target, Version version)
+        {
+            InstallAndLaunch(stage, target, version, null);
+        }
+
+        static void InstallAndLaunch(string stage, string target, Version version, Action<string> launch)
         {
             // Extract again from the hashed ZIP. Replace from the same volume, keeping each previous file.
             string work = Path.Combine(target, ".update-" + Guid.NewGuid().ToString("N"));
@@ -207,19 +224,51 @@ namespace ArtCapture
                     else File.Move(from,to);
                     changed.Add(file);
                 }
+                if (launch != null) launch(Path.Combine(target, Files[0]));
             }
-            catch
+            catch (Exception failure)
             {
+                var errors = new List<string>();
                 changed.Reverse();
                 foreach(string file in changed)
                 {
                     string backup=Path.Combine(work,file+".bak"), to=Path.Combine(target,file);
-                    if(File.Exists(backup)) File.Replace(backup,to,null); else File.Delete(to);
+                    try
+                    {
+                        if (File.Exists(backup)) File.Replace(backup, to, null);
+                        else File.Delete(to);
+                    }
+                    catch (Exception e) { errors.Add(file + "：" + e.Message); }
                 }
-                Directory.Delete(work,true);
+                if (errors.Count != 0)
+                    throw new IOException(failure.Message + "。部分文件恢复失败，备份目录：" + work + "。" + string.Join("；", errors), failure);
+                TryCleanWork(work);
                 throw;
             }
-            Directory.Delete(work,true);
+            TryCleanWork(work);
+        }
+
+        static void TryCleanWork(string work)
+        {
+            try { Directory.Delete(work, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        static void LaunchInstalled(string exe)
+        {
+            try
+            {
+                using (var app = Process.Start(new ProcessStartInfo(exe) {
+                    WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false }))
+                {
+                    if (app == null) throw new IOException("未创建新版程序进程。");
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                throw new IOException("Windows 无法启动新版程序（错误 " + ex.NativeErrorCode + "）：" + ex.Message, ex);
+            }
         }
 
         internal static int Worker(string[] args)
@@ -238,8 +287,7 @@ namespace ArtCapture
                 }
                 var version=new Version(args[4]);
                 if(version<=Current) throw new InvalidOperationException("目标版本未提升。");
-                Install(dir,target,version);
-                Process.Start(Path.Combine(target,Files[0]));
+                InstallAndLaunch(dir, target, version, LaunchInstalled);
                 return 0;
             }
             catch(Exception ex)

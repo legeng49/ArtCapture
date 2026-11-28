@@ -1,5 +1,6 @@
 ﻿param([string]$Exe=(Join-Path $PSScriptRoot '..\build\x64\Release\ArtCapture.exe'),
-    [string]$Output=(Join-Path $PSScriptRoot '..\build\updater-test'))
+    [string]$Output=(Join-Path $PSScriptRoot '..\build\updater-test'),
+    [string]$PreviousPackage, [switch]$TestSignerRotation)
 $ErrorActionPreference='Stop'
 $env:ARTCAPTURE_NO_PREFS='1'
 $root=[IO.Directory]::CreateDirectory((Join-Path $Output ([guid]::NewGuid().ToString('N')))).FullName
@@ -10,9 +11,26 @@ $flags=[Reflection.BindingFlags]'Static,NonPublic'
 Add-Type -AssemblyName System.IO.Compression.FileSystem,System.IO.Compression
 function Call($name,[object[]]$arguments){$up.GetMethod($name,$flags).Invoke($null,$arguments)}
 function ExpectFailure($action,$text){try{& $action}catch{if($_.Exception.GetBaseException().Message -match $text){return};throw};throw "未拒绝：$text"}
-function Fixture($path,$version,$main){
+function Sign-TestCopy($path,$label){
+    $rsa=[Security.Cryptography.RSACng]::new(2048)
+    try {
+        $req=[Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=ArtCapture test $label",$rsa,
+            [Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $usage=[Security.Cryptography.OidCollection]::new()
+        [void]$usage.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+        $req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usage,$true))
+        $cert=$req.CreateSelfSigned([DateTimeOffset]::Now.AddMinutes(-5),[DateTimeOffset]::Now.AddDays(1))
+        try {
+            $null=Set-AuthenticodeSignature -LiteralPath $path -Certificate $cert -HashAlgorithm SHA256 -IncludeChain Signer
+            if ((Get-AuthenticodeSignature -LiteralPath $path).SignerCertificate.Thumbprint -ne $cert.Thumbprint) {throw '测试签名未写入'}
+            return $cert.Thumbprint
+        } finally { $cert.Dispose() }
+    } finally { $rsa.Dispose() }
+}
+if ($TestSignerRotation -and !$PreviousPackage) { throw '更换签名测试需要指定 PreviousPackage' }
+function Fixture($path,$version,$main,$fileVersion=$version){
     $src="$path.cs"
-    [IO.File]::WriteAllText($src,('[assembly:System.Reflection.AssemblyVersion("'+$version+'")][assembly:System.Reflection.AssemblyFileVersion("'+$version+'")] class Program { static void Main(){'+$main+'} }'))
+    [IO.File]::WriteAllText($src,('[assembly:System.Reflection.AssemblyVersion("'+$version+'")][assembly:System.Reflection.AssemblyFileVersion("'+$fileVersion+'")] class Program { static void Main(){'+$main+'} }'))
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe "/out:$path" $src
     if($LASTEXITCODE){throw '无法编译 x64 更新测试附件'}
 }
@@ -68,6 +86,10 @@ try{
     [IO.File]::WriteAllText("$server\latest",($meta|ConvertTo-Json -Depth 4))
     ExpectFailure {Call Check @()} '不受信任'
     $meta.assets[0].browser_download_url=$base+$pkg
+    $meta.assets[1].name='wrong.txt'
+    [IO.File]::WriteAllText("$server\latest",($meta|ConvertTo-Json -Depth 4))
+    ExpectFailure {Call Check @()} 'SHA256SUMS.txt'
+    $meta.assets[1].name='SHA256SUMS.txt'
     [IO.File]::WriteAllText("$server\latest",($meta|ConvertTo-Json -Depth 4))
     $r=Call Check @()
     if(!$r -or $r.Version.ToString() -ne '99.0.1.0'){throw '未发现测试版本'}
@@ -76,6 +98,22 @@ try{
     ExpectFailure {Call Stage @($r,$root)} 'SHA-256'
     Zip $true
     ExpectFailure {Call Stage @($r,$root)} '路径'
+    Fixture "$files\ArtCapture.exe" '98.0.1.0' '' '99.0.1.0'
+    Zip $false
+    ExpectFailure {Call Stage @($r,$root)} '版本'
+    # Simulate Windows rejecting process creation after all three files have been installed.
+    $blocked=[IO.Directory]::CreateDirectory((Join-Path $root 'blocked')).FullName
+    Copy-Item $exe "$blocked\ArtCapture.exe"
+    [IO.File]::WriteAllText("$blocked\ArtCapture.exe.config",'<configuration><appSettings/></configuration>')
+    [IO.File]::WriteAllText("$blocked\试机说明.txt",'original')
+    $before=@(Get-ChildItem $blocked -File | Sort-Object Name | Get-FileHash | ForEach-Object Hash)
+    $deny=[Action[string]]{param($path)
+        if ([Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion -ne '99.0.1.0') {throw '新版尚未安装'}
+        throw [ComponentModel.Win32Exception]::new(577,'fixture policy rejection 577')
+    }
+    ExpectFailure {Call InstallAndLaunch @($stage,$blocked,$r.Version,$deny)} 'policy rejection 577'
+    $after=@(Get-ChildItem $blocked -File | Sort-Object Name | Get-FileHash | ForEach-Object Hash)
+    if (Compare-Object $before $after -SyncWindow 0) {throw '拒绝启动后原文件未逐字节恢复'}
     foreach($rollback in $false,$true){
         $target=[IO.Directory]::CreateDirectory((Join-Path $root ("target"+$rollback))).FullName
         Fixture "$target\ArtCapture.exe" '0.0.1.0' 'System.Threading.Thread.Sleep(60000);'
@@ -100,6 +138,64 @@ try{
                 if($worker.ExitCode -or !(Test-Path "$target\started") -or (Get-Content "$target\ArtCapture.exe.config" -Raw) -notmatch 'Station.Fixture'){throw '替换、配置保留或重启异常'}
             }
         }finally{if(!$old.HasExited){$old.Kill();$old.WaitForExit()};$old.Dispose()}
+    }
+    if ($PreviousPackage) {
+        $v=$assembly.GetName().Version
+        $dist=Join-Path $PSScriptRoot ('..\dist\'+$v.ToString(3))
+        Copy-Item (Join-Path $dist $pkg) $zip -Force
+        Copy-Item (Join-Path $dist SHA256SUMS.txt) $server -Force
+        $meta.tag_name='v'+$v.ToString(3)
+        [IO.File]::WriteAllText("$server\latest",($meta|ConvertTo-Json -Depth 4))
+        $installed=Join-Path $root '旧版 现场目录'
+        Expand-Archive -LiteralPath $PreviousPackage -DestinationPath $installed
+        $app=Join-Path $installed 'ArtCapture.exe'
+        $expectedHash=(Get-FileHash $exe).Hash
+        if ($TestSignerRotation) {
+            $candidate=Join-Path $root 'signed-candidate'
+            Expand-Archive -LiteralPath $zip -DestinationPath $candidate
+            $firstSigner=Sign-TestCopy $app 'old'
+            $secondSigner=Sign-TestCopy "$candidate\ArtCapture.exe" 'new'
+            if ($firstSigner -eq $secondSigner) {throw '测试需要不同签名证书'}
+            $expectedHash=(Get-FileHash "$candidate\ArtCapture.exe").Hash
+            [IO.File]::Delete($zip)
+            [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$zip)
+            [IO.File]::WriteAllText("$server\SHA256SUMS.txt",(Get-FileHash $zip).Hash+"  "+$pkg)
+        }
+        $prior=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($app)).GetType('ArtCapture.GitHubUpdater')
+        $release=$prior.GetMethod('Check',$flags).Invoke($null,@())
+        if (!$release -or $release.Version -ne $v) { throw '旧版未发现真实安装包' }
+        $staged=$prior.GetMethod('Stage',$flags).Invoke($null,@($release,$root))
+        $helper=Join-Path $staged 'ArtCapture.exe'
+        Copy-Item $app $helper
+        $env:ARTCAPTURE_SCOPE_DLL=Join-Path $root 'absent.dll'
+        $old=Start-Process $app -ArgumentList '--simulate --cards 4' -WindowStyle Minimized -PassThru
+        try {
+            $worker=Start-Process $helper -ArgumentList ('--apply-update '+$old.Id+' '+$old.StartTime.ToUniversalTime().Ticks+' "'+$installed+'" '+$v) -WindowStyle Hidden -PassThru
+            for($n=0;$n -lt 100 -and !(Test-Path "$staged\worker.ready") -and !$worker.HasExited;$n++){Start-Sleep -Milliseconds 100}
+            if (!(Test-Path "$staged\worker.ready")) {throw '真实旧版握手失败'}
+            for($n=0;$n -lt 120 -and $old.MainWindowHandle -eq 0 -and !$old.HasExited;$n++) {
+                Start-Sleep -Milliseconds 100
+                $old.Refresh()
+            }
+            if (!$old.CloseMainWindow() -or !$old.WaitForExit(12000)) {throw '真实旧版未正常关闭'}
+            if (!$worker.WaitForExit(12000) -or $worker.ExitCode) {throw '真实旧版更新助手失败'}
+            $new=$null
+            for($n=0;$n -lt 100 -and !$new;$n++){
+                $new=Get-Process -Name ArtCapture -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $app -and $_.MainWindowHandle -ne 0} | Select-Object -First 1
+                if (!$new) {Start-Sleep -Milliseconds 100}
+            }
+            if (!$new -or (Get-FileHash $app).Hash -ne $expectedHash) {throw '真实新版未启动或文件与构建不一致'}
+            if ($TestSignerRotation) {
+                if ((Get-AuthenticodeSignature -LiteralPath $app).SignerCertificate.Thumbprint -ne $secondSigner) {throw '换签后签名不匹配'}
+                'SIGNER ROTATION OK: two distinct Authenticode test certificates, no trust-store changes'
+            }
+            "PACKAGED UPGRADE OK: $($prior.Assembly.GetName().Version) -> $v, window and EXE SHA-256 verified"
+        } finally {
+            foreach($p in @(Get-Process -Name ArtCapture -ErrorAction SilentlyContinue | Where-Object {$_.Path -in @($helper,$app)})) {
+                if (!$p.HasExited) {$p.Kill();$p.WaitForExit()}
+            }
+            $old.Dispose()
+        }
     }
 }finally{
     try{$wc=New-Object Net.WebClient;[void]$wc.DownloadString($base+'finish');$wc.Dispose()}catch{}

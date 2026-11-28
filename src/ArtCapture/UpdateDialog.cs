@@ -101,8 +101,16 @@ namespace ArtCapture
                         using(var current=Process.GetCurrentProcess())
                         using(var child=Process.Start(new ProcessStartInfo(worker,string.Format("--apply-update {0} {1} \"{2}\" {3}",current.Id,current.StartTime.ToUniversalTime().Ticks,target,found.Version)){UseShellExecute=false}))
                         {
-                            for(int i=0;i<100 && !File.Exists(Path.Combine(stage,"worker.ready")) && !child.HasExited;i++) await Task.Delay(50);
-                            if(!File.Exists(Path.Combine(stage,"worker.ready"))) { if(!child.HasExited) child.Kill(); throw new IOException("更新进程启动失败。"); }
+                            string ready = Path.Combine(stage,"worker.ready");
+                            var wait = Stopwatch.StartNew();
+                            while (!File.Exists(ready) && !child.HasExited && wait.Elapsed < TimeSpan.FromSeconds(30))
+                                await Task.Delay(100);
+                            if (!File.Exists(ready))
+                            {
+                                if (!child.HasExited) child.Kill();
+                                string error = Path.Combine(stage,"worker-error.txt");
+                                throw new IOException(File.Exists(error) ? File.ReadAllText(error) : "更新助手未就绪，原程序仍在运行。");
+                            }
                         }
                         updateStaged=true; installing=false; dialog.Close();
                     }
