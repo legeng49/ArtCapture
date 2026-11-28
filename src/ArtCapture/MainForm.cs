@@ -130,6 +130,11 @@ namespace ArtCapture
             workScroll.Controls.Add(workBody);
             plotScroll = new Panel { AccessibleName = "工作区", AutoScroll = true };
             plotHost = new Panel { Name = "plotHost" };
+            plotHost.Paint += delegate(object sender, PaintEventArgs e) {
+                using (var pen=new Pen(UiTheme.Current.Border))
+                    foreach(Control frame in plotHost.Controls)
+                        if(frame.Visible) e.Graphics.DrawRectangle(pen,frame.Left-1,Math.Max(0,frame.Top-1),frame.Width+1,frame.Height+1);
+            };
             plotScroll.Controls.Add(plotHost);
             workspace.Controls.AddRange(new Control[] { workScroll, plotScroll });
             InstallSidebarDivider();
@@ -153,7 +158,8 @@ namespace ArtCapture
 
         Control BuildBanner()
         {
-            Panel banner = new Panel();
+            Panel banner = new SectionCard();
+            banner.Paint += delegate(object sender,PaintEventArgs e){using(var brush=new SolidBrush(UiTheme.Current.Primary)) e.Graphics.FillRectangle(brush,1,Px(4),Px(4),Math.Max(0,banner.Height-Px(8)));};
             banner.Dock = DockStyle.None;
             banner.Padding = new Padding(Px(10), Px(6), Px(10), Px(6));
             if (session.Simulated)
@@ -184,7 +190,7 @@ namespace ArtCapture
             controlBoardLabel.ForeColor = Color.FromArgb(71, 85, 105);
 
             if(!session.Simulated){
-                var more=Command("查看设备详情",delegate{deviceDetails=!deviceDetails;LayoutWorkBody();});
+                var more=Command("查看设备详情",ShowDeviceTable);
                 more.Name="deviceMore";banner.Controls.Add(more);
             }
             banner.Controls.Add(bannerTitle);
@@ -205,7 +211,8 @@ namespace ArtCapture
 
         Control BuildToolbar()
         {
-            Panel bar = new Panel{Name="toolbar"};
+            Panel bar = new Panel{Name="toolbar",Font=UiTheme.Toolbar};
+            bar.Paint += delegate(object sender,PaintEventArgs e){using(var p=new Pen(UiTheme.Current.Divider)) e.Graphics.DrawLine(p,0,bar.Height-1,bar.Width,bar.Height-1);};
             bar.Dock = DockStyle.None;
             bar.BackColor = Color.White;
 
@@ -247,6 +254,7 @@ namespace ArtCapture
             actions.Width = 360;
             actions.Padding = new Padding(0, 8, 8, 0);
             startButton = MakeActionButton("开始采集");
+            startButton.Font=UiTheme.CardTitle;
             startButton.UseVisualStyleBackColor = false;
             startButton.BackColor = Color.FromArgb(30, 78, 123);
             startButton.ForeColor = Color.White;
@@ -303,7 +311,7 @@ namespace ArtCapture
                 else { showSidebar = !workScroll.Visible; LayoutWorkBody(); }
             };
             bar.Controls.Add(settingsButton);
-            Label source = sourceBadge = new StatusPill { Text = session.Simulated ? "模拟采集" : "硬件采集",
+            Label source = sourceBadge = new StatusPill { Name="sourceBadge", Text = session.Simulated ? "模拟采集" : "硬件采集",
                 TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(30, 64, 112) };
             bar.Controls.Add(source);
             fullscreenButton = new ModernButton { Text = "全屏 F11", FlatStyle = FlatStyle.Flat };
@@ -861,6 +869,7 @@ namespace ArtCapture
             }
             RebuildTargetCombo(keepId);
             ResizeCardRows();
+            if (!session.Simulated) RefreshDeviceSummary();
         }
 
         int IndexUnderPointer(int y)
@@ -949,6 +958,12 @@ namespace ArtCapture
                 count > 0 ? UiTheme.Current.SuccessSoft : UiTheme.Current.InfoSoft;
             if (detectionSummary.Length > 0) bannerBody.Text += " " + detectionSummary;
             if (detectionDetail.Length > 0) controlBoardLabel.Text += "\n" + detectionDetail;
+            if (!session.Simulated && rows.Count > 0)
+            {
+                controlBoardLabel.Text += "\n接线对照（按槽号排列）\n" + string.Join("\n", rows
+                    .OrderBy(r => r.Source.PhysicalSlot == 0 ? int.MaxValue : r.Source.PhysicalSlot)
+                    .ThenBy(r => r.Source.Index).Select(r => r.SlotDescription()));
+            }
             ShowRoundTexts();
             LayoutWorkBody();
             UpdateActionButtons();
@@ -958,6 +973,9 @@ namespace ArtCapture
         {
             if (AcquisitionSettingsLocked || detectingCards) return;
             detectingCards = true;
+            foreach (var row in rows.Where(r => single == null || string.Equals(r.DeviceId, single, StringComparison.OrdinalIgnoreCase)))
+                row.ResetSlotCheck();
+            RefreshDeviceSummary();
             actionNote.Text = "正在核对资源及板载驱动、固件版本…";
             UpdateActionButtons();
             string[] authorized = authorize ? elevationResources : new string[0];
@@ -984,7 +1002,7 @@ namespace ArtCapture
                     {
                         driverVersions.Remove(name);
                         stationMatches.Remove(name);
-                        if (row != null) { row.Source.DiscoveryIssue = check.Error; row.SetRunText("硬件 · " + check.Error); }
+                        if (row != null) { row.ResetSlotCheck(); row.Source.DiscoveryIssue = check.Error; row.SetRunText("硬件 · " + check.Error); }
                         if (check.Expected) detectionIssues[name] = check.Error;
                         continue;
                     }
@@ -1002,8 +1020,13 @@ namespace ArtCapture
                         else if (previous != identity || stationMatches.Contains(name)) row.ConfirmModel("待现场核对");
                     }
                     driverVersions[name] = identity;
+                    rows.First(r => string.Equals(r.DeviceId, name, StringComparison.OrdinalIgnoreCase))
+                        .CheckSavedSlot(scan.Inventory.SlotDevices);
                     if (check.FromStation) stationMatches.Add(name); else stationMatches.Remove(name);
                 }
+                var conflicting = rows.Where(r => r.Source.PhysicalSlot > 0)
+                    .GroupBy(r => r.Source.PhysicalSlot).Where(g => g.Count() > 1).SelectMany(g => g).ToArray();
+                foreach (var row in conflicting) row.RequireSlotCheck("槽号与其他卡冲突");
                 elevationResources = scan.Refresh != null && scan.Refresh.StartsWith(DmcHardwareRefresh.ElevationRequired,StringComparison.Ordinal) ?
                     scan.Cards.Where(c => !c.Ready && scan.RefreshTargets.Contains(c.Resource,StringComparer.OrdinalIgnoreCase)).Select(c=>c.Resource).ToArray() : new string[0];
                 if (batchButton != null) batchButton.Text = elevationResources.Length > 0 ? "授权刷新硬件" : "核对 Dev1~Dev5";
@@ -1019,6 +1042,7 @@ namespace ArtCapture
             {
                 foreach (var row in rows.Where(r=>single==null || string.Equals(r.Source.ResourceName,single,StringComparison.OrdinalIgnoreCase)))
                 {
+                    row.ResetSlotCheck();
                     row.Source.DiscoveryIssue = "设备核对中断";
                     driverVersions.Remove(row.Source.ResourceName);
                     row.SetRunText("硬件 · 设备核对中断");
@@ -1066,6 +1090,7 @@ namespace ArtCapture
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            CheckReleaseOnStartup();
             ResizeCardRows();
             RestoreLastPreset();
             if (!session.Simulated && session.Cards.Count == 0 && session.Scope != null && session.Scope.LibraryLoaded && openButton != null)
@@ -1435,11 +1460,25 @@ namespace ArtCapture
                 }
             }
 
+            void SetRowBackground(Color color)
+            {
+                BackColor = color;
+                foreach (var band in new[] { top, bottom })
+                {
+                    band.BackColor = color;
+                    // Theme application also colors the layout panels around individual fields.
+                    foreach (Control field in band.Controls)
+                        if (field is FlowLayoutPanel) field.BackColor = Color.Empty;
+                }
+            }
+
             public void UpdateIdentityInk()
             {
                 var t = UiTheme.Current;
                 Color identity = Participating ? t.TextPrimary : t.TextInactive;
                 titleLabel.ForeColor = slotInfo.ForeColor = identity;
+                SetRowBackground(Participating ? t.SurfaceBack : t.SubHeaderBack);
+                Invalidate();
                 participation.ForeColor = participation.Enabled ? identity : t.TextDisabled;
             }
 
@@ -1463,11 +1502,16 @@ namespace ArtCapture
                 Name = "cardRow" + card.Index.ToString();
                 AccessibleName = "卡设置第" + card.Index.ToString() + "张卡";
                 BackColor = Color.White;
+                MouseEnter += delegate {
+                    if (!Participating) return;
+                    SetRowBackground(UiTheme.Current.SubHeaderBack);
+                };
+                MouseLeave += delegate { UpdateIdentityInk(); };
                 BorderStyle = BorderStyle.None;
                 Padding = new Padding(host.Px(3));
                 Margin = new Padding(0, 0, 0, host.Px(5));
 
-                bold = new Font(font, FontStyle.Bold);
+                bold = (Font)UiTheme.CardTitle.Clone();
 
                 top.FlowDirection = FlowDirection.LeftToRight;
                 top.WrapContents = true;
@@ -1510,7 +1554,8 @@ namespace ArtCapture
                 AddField(top, MakeText("型号", font, Color.FromArgb(51, 65, 85)), modelBox);
                 UiTheme.BindField(modelBox, modelBox.Parent.Controls[0]);
                 if(slotLabel!=deviceId && !host.session.Simulated)top.Controls.Add(MakeText(deviceId, font, Color.FromArgb(51, 65, 85)));
-                slotInfo = MakeText(slotLabel == deviceId ? "资源 " + deviceId : slotLabel, font, Color.FromArgb(51, 65, 85));
+                slotInfo = host.session.Simulated ? MakeText(slotLabel == deviceId ? "资源 " + deviceId : slotLabel, font, Color.FromArgb(51, 65, 85)) : new StatusPill { Text = "待核槽 · " + resourceName, Cursor = Cursors.Hand };
+                if (!host.session.Simulated) slotInfo.Click += delegate { EditPanelSlot(); };
                 slotInfo.AutoSize = false;
                 slotInfo.AutoEllipsis = true;
                 host.toolbarTips.SetToolTip(slotInfo, slotInfo.Text);
@@ -1653,6 +1698,7 @@ namespace ArtCapture
             {
                 // Native DropDownList windows dictate their own height. Give each caption
                 // that same line box so FlowLayout never centers a fictitious smaller editor.
+                Font = width >= host.Px(960) ? UiTheme.Body : UiTheme.Sidebar;
                 SizeEditorCaption((Label)modelBox.Parent.Controls[0]);
                 foreach (Control pair in bottom.Controls) SizeEditorCaption((Label)pair.Controls[0]);
                 SizeEditorCaption(unitLabel);
@@ -1727,6 +1773,74 @@ namespace ArtCapture
                 participation.Name = "participateCard" + value;
                 participation.AccessibleName = titleLabel.Text + "参与采集";
                 source.Index = value;
+            }
+
+            public string SlotDescription()
+            {
+                string slot = source.PhysicalSlot == 0 ? "槽位待核对" : "第" + source.PhysicalSlot + "槽"
+                    + (source.ManualSlot ? "（人工核对）" : "（总线上报）");
+                return slot + "  ·  第" + source.Index + "张卡  ·  " + resourceName + "  ·  " + modelName +
+                    (slotNotice.Length == 0 ? "" : "  ·  " + slotNotice);
+            }
+
+            int previousSlot;
+            string slotNotice = "";
+            string SlotBinding = "";
+
+            public void ResetSlotCheck()
+            {
+                previousSlot = 0;
+                slotNotice = SlotBinding = "";
+                ShowPhysicalSlot(0, false);
+            }
+
+            public void RequireSlotCheck(string reason)
+            {
+                slotNotice = reason + (previousSlot > 0 ? "（上次登记：第" + previousSlot + "槽）" : "");
+                ShowPhysicalSlot(0, false);
+            }
+
+            void RefreshSlotBinding(List<SlotEvidence> devices)
+            {
+                string versions;
+                host.driverVersions.TryGetValue(resourceName, out versions);
+                SlotBinding = devices == null ? "" : SlotEvidence.Fingerprint(devices, resourceName, modelName, versions);
+            }
+
+            public void CheckSavedSlot(List<SlotEvidence> devices)
+            {
+                ResetSlotCheck();
+                RefreshSlotBinding(devices);
+                string legacy = SlotEvidence.Binding(devices, resourceName);
+                string saved = "";
+                if (host.RememberAcquisition)
+                {
+                    try { previousSlot = host.panelSlots.Read(resourceName, out saved); }
+                    catch (System.IO.IOException) { RequireSlotCheck("无法读取槽位登记"); return; }
+                    catch (System.IO.InvalidDataException) { RequireSlotCheck("槽位登记损坏"); return; }
+                    catch (UnauthorizedAccessException) { RequireSlotCheck("无权读取槽位登记"); return; }
+                }
+                if (previousSlot == 0) { ShowPhysicalSlot(SlotEvidence.Resolve(devices, resourceName), false); return; }
+                if (saved.Length == 0 || SlotBinding.Length == 0) { RequireSlotCheck("身份或安装位置未能验证"); return; }
+                if (SlotBinding != saved && (legacy.Length == 0 || saved != legacy)) { RequireSlotCheck("板卡、机箱拓扑或驱动/固件已变化"); return; }
+                if (saved == legacy && legacy.Length != 0)
+                {
+                    try { host.panelSlots.Save(resourceName, previousSlot, SlotBinding); }
+                    catch (System.IO.IOException)
+                    { RequireSlotCheck("无法升级旧登记"); return; }
+                    catch (UnauthorizedAccessException) { RequireSlotCheck("无权升级旧登记"); return; }
+                }
+                slotNotice = SlotBinding.StartsWith("topo:", StringComparison.Ordinal) ? "已校验同机箱拓扑与固件，恢复上次登记（不证明板卡序列身份）" : "已核对同卡同位置，恢复上次登记";
+                ShowPhysicalSlot(previousSlot, true);
+            }
+
+            public void ShowPhysicalSlot(int number, bool manual)
+            {
+                source.PhysicalSlot = number;
+                source.ManualSlot = manual;
+                slotInfo.Text = (number > 0 ? "槽" + number : "待核槽") + " · " + resourceName;
+                host.toolbarTips.SetToolTip(slotInfo, SlotDescription() + "\n点击核对、修改或清除面板槽号。");
+                FitWidth(Width);
             }
 
             void OnParticipationChanged(object sender, EventArgs e)
@@ -1846,6 +1960,19 @@ namespace ArtCapture
                 host.ApplyPendingCards();
                 if (!host.session.Simulated)
                 {
+                    // Discovery checks all rows after assigning the new driver/firmware values.
+                    if (!host.detectingCards && source.DiscoveryIssue == null)
+                    {
+                        var devices = host.session.Probe == null ? null : host.session.Probe.SlotDevices;
+                        if (source.PhysicalSlot > 0 || devices == null)
+                            RefreshSlotBinding(devices);
+                        else
+                        {
+                            CheckSavedSlot(devices);
+                            if (source.PhysicalSlot > 0 && host.rows.Any(r => r != this && r.Source.PhysicalSlot == source.PhysicalSlot))
+                                RequireSlotCheck("槽号与其他卡冲突");
+                        }
+                    }
                     host.RefreshDeviceSummary();
                     host.actionNote.Text = source.ResourceName + " 型号：" + chosen + "。" + host.ModelHint();
                 }
@@ -1891,7 +2018,7 @@ namespace ArtCapture
                 card.Index = index;
                 card.DeviceId = deviceId;
                 card.Model = modelName;
-                card.SlotLabel = slotLabel;
+                card.SlotLabel = !host.session.Simulated && source.PhysicalSlot > 0 ? "槽" + source.PhysicalSlot + " · " + resourceName : slotLabel;
                 card.ResourceName = resourceName;
                 card.Range = rangeBox.Text;
                 card.Trigger = sourceBox.Text;

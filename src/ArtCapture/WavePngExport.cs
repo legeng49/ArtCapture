@@ -431,7 +431,7 @@ namespace ArtCapture
 
         public static void Hud(Graphics g, Rectangle bounds, int x, int y, string text, UiTheme t)
         {
-            var font = UiTheme.Mono;
+            var font = UiTheme.MonoLarge;
             const int gap = 3, paddingX = 9;
             if (bounds.Width <= 2 * paddingX || bounds.Height <= 6) return;
             string[] lines = text.Replace("\r\n", "\n").Split('\n');

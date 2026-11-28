@@ -15,6 +15,6 @@ foreach ($item in 'CheckIdentity.ps1','检测板卡.cmd','试机说明.txt') {
     $path = Join-Path $source $item
     $files += $path
 }
-$zip = Join-Path $dist 'ArtCapture-IdentityProbe-1.1.zip'
+$zip = Join-Path $dist 'ArtCapture-IdentityProbe-1.2.zip'
 Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip

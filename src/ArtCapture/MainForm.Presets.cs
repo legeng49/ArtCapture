@@ -10,6 +10,8 @@ namespace ArtCapture
     sealed partial class MainForm
     {
         PresetStore presetStore;
+        readonly PanelSlotStore panelSlots = new PanelSlotStore(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCapture", "PanelSlots"));
         ModernButton presetButton;
         bool batchingParticipation;
         readonly Dictionary<string, CardPreset> pendingCards = new Dictionary<string, CardPreset>(StringComparer.OrdinalIgnoreCase);
@@ -230,13 +232,63 @@ namespace ArtCapture
                 menu.Items.Add("仅采集此卡", null, delegate { host.ChangeParticipation(this); }).Name = "onlyThisCard";
                 menu.Items.Add("全部卡参与采集", null, delegate { host.ChangeParticipation(null); }).Name = "participateAll";
                 menu.Items.Add("将本卡设置复制到其余兼容卡", null, delegate { host.CopyCardSettings(this); }).Name = "copyCardSettings";
+                if (!host.session.Simulated)
+                    menu.Items.Add("核对并登记面板槽号…", null, delegate { EditPanelSlot(); }).Name = "physicalSlot";
                 menu.Opening += delegate {
                     foreach (ToolStripItem item in menu.Items) item.Enabled = host.CanChangePreset;
                     menu.Items["copyCardSettings"].Enabled = host.CanChangePreset && host.rows.Count > 1;
+                    if (menu.Items["physicalSlot"] != null)
+                        menu.Items["physicalSlot"].Enabled = host.CanChangePreset && source.DiscoveryIssue == null;
                 };
                 ContextMenuStrip = menu;
                 participation.ContextMenuStrip = menu;
+                slotInfo.ContextMenuStrip = menu;
                 Disposed += delegate { menu.Dispose(); };
+            }
+
+            public void EditPanelSlot()
+            {
+                if (!host.CanChangePreset || source.DiscoveryIssue != null) return;
+                RefreshSlotBinding(host.session.Probe == null ? null : host.session.Probe.SlotDevices);
+                using (var dialog = new Form { Text = "核对面板槽号 · " + resourceName,
+                    StartPosition = FormStartPosition.CenterParent, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MinimizeBox = false, MaximizeBox = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink })
+                using (var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
+                    WrapContents = false, FlowDirection = FlowDirection.TopDown, Padding = new Padding(host.Px(12)) })
+                {
+                    var note = new Label { AutoSize = true, Text = "请先核对面板插槽。填 0 可清除登记。\n" +
+                        (!host.RememberAcquisition ? "当前仅在本次会话中登记。" : SlotBinding.Length > 0 ?
+                        (SlotBinding.StartsWith("topo:") ? "按机箱拓扑与固件恢复；更换同型同固件板卡后请人工复核。" : "下次检测到同卡同位置时自动恢复。") : "本机尚不能验证板卡身份和位置，下次将提示上次登记值。") };
+                    note.MaximumSize = new Size(host.Px(340), 0);
+                    int bus = host.session.Probe == null ? 0 : SlotEvidence.Resolve(host.session.Probe.SlotDevices, resourceName);
+                    note.Text += "\n总线上报：" + (bus == 0 ? "无" : bus.ToString()) + "　上次登记：" + (previousSlot == 0 ? "无" : previousSlot.ToString());
+                    var cancel = new ModernButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+                    var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+                    var number = new ThemedNumericUpDown { Minimum = 0, Maximum = 255,
+                        Value = source.PhysicalSlot > 0 ? source.PhysicalSlot : previousSlot };
+                    var ok = new ModernButton { Text = "确认", AutoSize = true };
+                    layout.Controls.Add(note); layout.Controls.Add(number); buttons.Controls.AddRange(new Control[] {ok, cancel}); layout.Controls.Add(buttons); dialog.CancelButton = cancel;
+                    dialog.Controls.Add(layout);
+                    ok.Click += delegate {
+                        int n = (int)number.Value;
+                        if (n > 0 && host.rows.Any(r => r != this && r.Source.PhysicalSlot == n))
+                        { MessageBox.Show(dialog, "该槽号已对应其他卡，请重新核对。"); return; }
+                        if (host.RememberAcquisition)
+                        {
+                            try { host.panelSlots.Save(resourceName, n, SlotBinding); }
+                            catch (IOException ex) { MessageBox.Show(dialog, "保存槽位失败：" + ex.Message); return; }
+                            catch (UnauthorizedAccessException ex) { MessageBox.Show(dialog, "无法写入槽位登记：" + ex.Message); return; }
+                        }
+                        previousSlot = n;
+                        slotNotice = "";
+                        ShowPhysicalSlot(n, n > 0);
+                        host.RefreshDeviceSummary();
+                        dialog.DialogResult = DialogResult.OK;
+                    };
+                    dialog.AcceptButton = ok;
+                    UiTheme.Apply(dialog);
+                    dialog.ShowDialog(host);
+                }
             }
         }
     }

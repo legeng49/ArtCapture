@@ -85,7 +85,7 @@ function Test-MillivoltLabels($frames, $outputDirectory) {
         $view.FixedMin = -[double]$range
         $view.FixedMax = [double]$range
         $view.TimeAxis = $false
-        $font = $view.Theme.GetType().GetField('Mono').GetValue($null)
+        $font = $view.Theme.GetType().GetField('Hint').GetValue($null)
         $image = [Drawing.Bitmap]::new($canvas.ClientSize.Width,$canvas.ClientSize.Height)
         $g = [Drawing.Graphics]::FromImage($image)
         try {

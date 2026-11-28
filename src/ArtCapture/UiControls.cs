@@ -478,11 +478,16 @@ namespace ArtCapture
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
             var t = UiTheme.Current;
             Rounded.Box(e.Graphics, ClientRectangle, Scale(6), BackColor, AccentBorder ? t.Primary : t.Border);
             if (Text.Length > 0)
-                TextRenderer.DrawText(e.Graphics, Text, UiTheme.Heading, new Point(10, Scale(4)), t.TextPrimary);
+            {
+                TextRenderer.DrawText(e.Graphics, Text, UiTheme.Heading, new Point(Scale(10), Scale(3)), t.TextPrimary);
+                using (var pen = new Pen(t.Divider))
+                    e.Graphics.DrawLine(pen, Scale(7), Padding.Top - 1, Width - Scale(7), Padding.Top - 1);
+            }
+            // Host-painted details (including the hardware banner stripe) belong above the card surface.
+            base.OnPaint(e);
         }
     }
 
@@ -514,7 +519,7 @@ namespace ArtCapture
                 bg = t.DangerSoft;
                 fg = t.Danger;
             }
-            else if (Text.Contains("等待"))
+            else if (Text.Contains("等待") || Text.StartsWith("待核槽"))
             {
                 bg = t.WarningSoft;
                 fg = t.TextPrimary;
@@ -534,7 +539,13 @@ namespace ArtCapture
             string caption = Text;
             if (!string.IsNullOrEmpty(CompactText) && PreferredSize.Width > Width)
                 caption = CompactText;
-            Rounded.Text(e.Graphics, caption, Font, ClientRectangle, fg);
+            if (Name=="sourceBadge")
+            {
+                var box=ClientRectangle;
+                using(var fill=new SolidBrush(fg))e.Graphics.FillEllipse(fill,Scale(3),(Height-Scale(5))/2,Scale(5),Scale(5));
+                box.X+=Scale(7);box.Width-=Scale(7);Rounded.Text(e.Graphics,caption,Font,box,fg);
+            }
+            else Rounded.Text(e.Graphics, caption, Font, ClientRectangle, fg);
         }
     }
 }

@@ -68,6 +68,7 @@
       <HintPath>$(Net48RefDir)System.Runtime.Serialization.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="System.IO.Compression"><HintPath>$(Net48RefDir)System.IO.Compression.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="System.Xml">
       <HintPath>$(Net48RefDir)System.Xml.dll</HintPath>
       <Private>false</Private>
@@ -102,10 +103,14 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="GitHubUpdater.cs" />
+    <Compile Include="UpdateDialog.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LaunchRequest.cs" />
     <Compile Include="AppSession.cs" />
     <Compile Include="DeviceProbe.cs" />
+    <Compile Include="SlotEvidence.cs" />
+    <Compile Include="PanelSlotStore.cs" />
     <Compile Include="StationProfile.cs" />
     <Compile Include="DeviceDiscovery.cs" />
     <Compile Include="DmcResources.cs" />

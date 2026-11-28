@@ -26,10 +26,16 @@ namespace ArtCapture
 
             protected override void OnPaint(PaintEventArgs e)
             {
-                if (shortText == null || Text.Length == 0) { base.OnPaint(e); return; }
+                if (Text.Length == 0) return;
                 var content = new Rectangle(Padding.Left, Padding.Top,
                     Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
-                TextRenderer.DrawText(e.Graphics, DisplayCaption, Font, content, ForeColor,
+                string caption=DisplayCaption;
+                int split=caption.IndexOfAny(new[]{' ','·'});
+                var flags=TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
+                if(split>0){string id=caption.Substring(0,split);TextRenderer.DrawText(e.Graphics,id,Font,content,ForeColor,flags);
+                    int w=TextRenderer.MeasureText(e.Graphics,id,Font,Size.Empty,flags).Width;
+                    content.X+=w;content.Width=Math.Max(0,content.Width-w);caption=caption.Substring(split);}
+                TextRenderer.DrawText(e.Graphics, caption, UiTheme.Sidebar, content, UiTheme.Current.TextSecondary,
                     TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
         }
@@ -37,13 +43,13 @@ namespace ArtCapture
         readonly Panel heading = new Panel();
         readonly WaveTitle title = new WaveTitle();
         int titleSpace, headerBandsHeight;
-        readonly Label statLabel=new Label{Name="waveStats",Font=UiTheme.Mono,TextAlign=ContentAlignment.MiddleCenter};
+        readonly Label statLabel=new Label{Name="waveStats",Font=UiTheme.MonoCompact,TextAlign=ContentAlignment.MiddleCenter};
         readonly Button focusButton = new ModernButton();
         public event Action<WaveFrame> FocusRequested;
 
         public void SetExpanded(bool expanded)
         {
-            if(focused!=expanded){focused=expanded;ResetImage();}
+            if(focused!=expanded){focused=expanded;statLabel.Font=focused?UiTheme.MonoLarge:UiTheme.MonoCompact;ResetImage();}
             focusButton.Text = expanded ? "返回总览" : "展开单图";
         }
         readonly FlowLayoutPanel tools = new FlowLayoutPanel();
@@ -118,6 +124,7 @@ namespace ArtCapture
 
             tools.Height = Px(28);
             tools.FlowDirection = FlowDirection.LeftToRight;
+            tools.Font=legend.Font=UiTheme.ToolSmall;
             tools.WrapContents = false;
 
             legend.Height = 28;
@@ -285,7 +292,7 @@ namespace ArtCapture
                 ResetImage();
                 return;
             }
-            if (titleFont == null) title.Font = titleFont = new Font(Font, FontStyle.Bold);
+            if (titleFont == null) title.Font = titleFont = (Font)UiTheme.WaveTitle.Clone();
             canvas.Name = "axis" + value.CardIndex.ToString();
             if (!sameShape || boundRound < 0)
             {
@@ -350,7 +357,7 @@ namespace ArtCapture
             ResetImage();
         }
 
-        int HeaderBandHeight { get { return Math.Max(Px(28), readBox.Height + Px(2)); } }
+        int HeaderBandHeight { get { return Math.Max(Px(27), readBox.Height + Px(2)); } }
 
         // Measure and arrange with the same rules so all cards get the same plotting width.
         int ArrangeHeader(int width, bool apply)
@@ -1135,7 +1142,7 @@ namespace ArtCapture
                 view.FixedMin = low;
                 view.FixedMax = high;
             }
-            measuredAxisLeft = view.DrawMeasured(e.Graphics, PlotArea(), UiTheme.Mono, focused, out scaleMin, out scaleMax).Left;
+            measuredAxisLeft = view.DrawMeasured(e.Graphics, PlotArea(), UiTheme.Hint, focused, out scaleMin, out scaleMax).Left;
         }
         static float ScaleY(Rectangle a,double v,double min,double max){return PlotView.Y(a,v,min,max);}
 

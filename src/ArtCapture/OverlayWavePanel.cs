@@ -892,7 +892,7 @@ namespace ArtCapture
                 {
                     g.Clear(view.Theme.CanvasBack);
                     measuredAxisLeft = 0;
-                    measuredAxisLeft = view.DrawMeasured(g, Area, UiTheme.Mono, true, out plotMin, out plotMax).Left;
+                    measuredAxisLeft = view.DrawMeasured(g, Area, UiTheme.Hint, true, out plotMin, out plotMax).Left;
                 }
             }
 

@@ -27,7 +27,7 @@ function Test-SettingsHint([bool]$sidebar) {
     $hint = Field $form modeHint
     Check ($hint.Text -ceq '一次开始后，全部在用卡分别按各自的触发条件等待。') '模式说明原文改变'
     if (!$sidebar) {
-        Check ($hint.Font.Equals($hint.Parent.Font)) '全宽设置页没有恢复原说明字体'
+        Check ($hint.Font.SizeInPoints -eq 9 -and $hint.Parent.Font.SizeInPoints -eq 10.5) '全宽设置页未使用 9pt 说明和 10.5pt 正文层级'
         return
     }
     $natural = $hint.GetPreferredSize([Drawing.Size]::Empty)

@@ -22,10 +22,13 @@ namespace ArtCapture
         public static readonly Font Mono = CreateReadoutFont();
         public static readonly Font Sidebar = new Font("Microsoft YaHei UI", 9.5f);
         public static readonly Font SidebarHint = new Font("Microsoft YaHei UI", 9f);
-        public static readonly Font Heading = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+        public static readonly Font Heading = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font Toolbar = new Font("Microsoft YaHei UI",10.5f), Body = Toolbar,
+            CardTitle = new Font(Toolbar, FontStyle.Bold), WaveTitle = CardTitle, ToolSmall = Sidebar,
+            Hint = SidebarHint, MonoLarge = new Font("Consolas",10.5f), MonoCompact = new Font("Consolas",9.5f);
         static Font CreateReadoutFont()
         {
-            Font font = new Font("Consolas", 9.5f);
+            Font font = new Font("Consolas", 10f);
             if (string.Equals(font.Name, "Consolas", StringComparison.OrdinalIgnoreCase)) return font;
             font.Dispose();
             return new Font("Microsoft YaHei UI", 9.5f);

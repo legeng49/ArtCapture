@@ -35,7 +35,7 @@ namespace ArtCapture
         };
         ModernButton themeButton, openDirectory, detailsButton, batchButton;
         Panel detailsPanel;
-        bool detailsOpen, deviceDetails, overlayMode, timeAxis;
+        bool detailsOpen, overlayMode, timeAxis;
         bool linkZoom = true, linkCursor = true, triggerLines = true;
         bool linkCardEditsPreference;
         int axisMode;
@@ -206,6 +206,8 @@ namespace ArtCapture
 
         void BuildCompare()
         {
+            compareBar.Font=UiTheme.ToolSmall;
+            compareBar.Paint+=delegate(object sender,PaintEventArgs e){using(var p=new Pen(UiTheme.Current.Divider))e.Graphics.DrawLine(p,0,compareBar.Height-1,compareBar.Width,compareBar.Height-1);};
             overlay.ReferenceChanged += delegate(int? index) { SetReference(index); };
             overlay.ChannelVisibilityRequested += delegate(StoredRecord record, int channel, bool visible)
             {

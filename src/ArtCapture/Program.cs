@@ -11,6 +11,7 @@ namespace ArtCapture
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--apply-update") return GitHubUpdater.Worker(args);
             if (args.Length > 0 && args[0] == "--dmc-refresh-worker") return DmcHardwareRefresh.Worker(args);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

@@ -14,7 +14,7 @@ $dll = Join-Path $system 'ART_SCOPE.dll'
 $dir = [IO.Directory]::CreateDirectory($ReportDirectory).FullName
 $file = Join-Path $dir ('identity-{0}-{1}-{2}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'),$arch,[guid]::NewGuid().ToString('N').Substring(0,8))
 $data = [ordered]@{
-    ToolVersion = '1.1'; Started = (Get-Date -Format o); Finished = $null
+    ToolVersion = '1.2'; Started = (Get-Date -Format o); Finished = $null
     Architecture = $arch; WindowsVersion = [Environment]::OSVersion.Version.ToString()
     RuntimePath = $dll; RuntimeFileVersion = $null; Exports = $null
     RequestedResources = $names; ArtDmcProcessSeenAtStart = $null; DmcTreeModels = $null
@@ -32,6 +32,24 @@ Save-Report
 $probe = $null
 $exitCode = 0
 try {
+    try {
+        $data['PciSlotEvidence'] = @(foreach ($dev in Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_1E42&DEV_8586*') {
+            $props = @{}
+            foreach ($prop in Get-PnpDeviceProperty -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue) { $props[$prop.KeyName]=$prop.Data }
+            $parent=$props['DEVPKEY_Device_Parent']
+            $up=if ($parent) { (Get-PnpDeviceProperty -InstanceId $parent -KeyName DEVPKEY_Device_UINumber -ErrorAction SilentlyContinue).Data }
+            $key=Get-Item -LiteralPath ("HKLM:\SYSTEM\CurrentControlSet\Enum\"+$dev.InstanceId+"\Device Parameters") -ErrorAction SilentlyContinue
+            $addr=$props['DEVPKEY_Device_Address']
+            [ordered]@{ InstanceId=$dev.InstanceId; UI_NUMBER=$props['DEVPKEY_Device_UINumber']; Parent=$parent; ParentUI=$up
+                BusNumber=$props['DEVPKEY_Device_BusNumber']; Address=$addr; Device=if($null -ne $addr){$addr -shr 16}
+                Function=if($null -ne $addr){$addr -band 65535}; LocationInfo=$props['DEVPKEY_Device_LocationInfo']
+                LocationPaths=$props['DEVPKEY_Device_LocationPaths']; UniqueIdBit=[bool]($props['DEVPKEY_Device_Capabilities'] -band 16)
+                DeviceParameters=if($key){@($key.GetValueNames())}else{@()} }
+        })
+        $data['VendorSubkeys']=@(foreach($path in 'HKLM:\SOFTWARE\ART Technology','HKLM:\SOFTWARE\WOW6432Node\ART Technology'){
+            if(Test-Path -LiteralPath $path){Get-ChildItem -LiteralPath $path -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name}
+        })
+    } catch { $data.Warnings+="读取 PnP 槽位证据：$($_.Exception.Message)" }
     Add-Type -Path (Join-Path $PSScriptRoot 'IdentityProbe.dll')
     $data.ArtDmcProcessSeenAtStart = [bool](Get-Process -Name ArtDMC -ErrorAction SilentlyContinue)
     try { $data.DmcTreeModels = [ArtCapture.IdentityProbe]::ReadDmcModels() }

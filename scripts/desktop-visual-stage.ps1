@@ -44,6 +44,11 @@ try{
     Wait-For {[VisualWindows]::Child($main,'开始采集') -ne [IntPtr]::Zero} '设置页'
     Click-On $main 'CH2'
     Save-Shot $main 'settings-five'
+    Click-On $main '深色主题'
+    Wait-For {[VisualWindows]::Child($main,'浅色主题') -ne [IntPtr]::Zero} '深色设置'
+    Save-Shot $main 'settings-dark'
+    Click-On $main '浅色主题'
+    Wait-For {[VisualWindows]::Child($main,'深色主题') -ne [IntPtr]::Zero} '浅色设置'
     Click-On $main '开始采集'
     Wait-For {([VisualWindows]::Child($main,'展开设置') -ne [IntPtr]::Zero) -or ([VisualWindows]::Child($main,'收起设置') -ne [IntPtr]::Zero)} '五卡波形'
     if([VisualWindows]::Child($main,'展开设置') -ne [IntPtr]::Zero){Click-On $main '展开设置'}

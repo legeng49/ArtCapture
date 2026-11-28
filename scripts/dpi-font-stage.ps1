@@ -37,7 +37,7 @@ foreach ($mode in 'PerMonitorV2','Logical96') {
     $rows = Import-Csv -LiteralPath $result
     $native = $rows | Where-Object control -eq 'sampleRate.EDIT'
     if ($mode -eq 'Logical96' -and $native.dpi -ne '96') { throw 'Failed to obtain the 96 DPI logical control.' }
-    if ($native.dpi -eq '144' -and [int]$native.lfHeight -notin -18,-19,-20) { throw 'The numeric editor font is undersized at 144 DPI.' }
+    if ($native.dpi -eq '144' -and [int]$native.lfHeight -notin -20,-21,-22) { throw 'The numeric editor font is undersized at 144 DPI.' }
     Write-Output "$mode DPI=$($native.dpi) Numeric EDIT=$($native.lfHeight) $result"
 }
 if ($Dialogs) {
@@ -50,7 +50,7 @@ if ($Dialogs) {
     $unit = @($rows | Where-Object text -eq 'MHz')[0]
     if (!$unit -or !$first) { throw 'Expected native mode and unit selectors.' }
     foreach ($row in @($first, $unit) + @($rows | Where-Object { $_.text -in '100.000','10000','1000','60' })) {
-        $points = if ($row -eq $first) { 10 } else { 9.5 }
+        $points = 10.5
         $height = [math]::Round($points * [int]$row.dpi / 72, [MidpointRounding]::AwayFromZero)
         if ([math]::Abs([int]$row.lfHeight + $height) -gt 1) { throw "Incorrect native font in actual release for $($row.text)" }
     }

@@ -178,7 +178,7 @@ namespace ArtCapture
             arranging = true;
             try
             {
-                int pad = Px(4);
+                int pad = Px(3);
                 int width = Math.Max(1, workspace.ClientSize.Width - 2 * pad);
                 int height = Math.Max(1, workspace.ClientSize.Height - 2 * pad);
                 if(detailsPanel!=null){
@@ -228,6 +228,7 @@ namespace ArtCapture
         {
             int gap = Px(5);
             int inner = Math.Max(1, width - 2 * gap);
+            workScroll.Font = width < Px(520) ? UiTheme.Sidebar : UiTheme.Body;
             banner.Width = width;
             int inset = banner.Padding.Left;
             int textWidth = Math.Max(1, width - banner.Padding.Horizontal);
@@ -241,12 +242,7 @@ namespace ArtCapture
                 // Long device names and the details button may share a narrow sidebar.
                 if (more.Left < bannerTitle.Right + gap) more.Top = bannerTitle.Bottom + 1;
                 titleBottom = Math.Max(titleBottom, more.Bottom);
-                controlBoardLabel.Visible = deviceDetails;
-                if (deviceDetails && session.Probe != null)
-                {
-                    string info = session.Probe.Summary + "\n" + session.Probe.Notes;
-                    if (!controlBoardLabel.Text.EndsWith(info, StringComparison.Ordinal)) controlBoardLabel.Text += "\n" + info;
-                }
+                controlBoardLabel.Visible = false;
             }
             int boardWidth = controlBoardLabel.PreferredWidth;
             bool boardBesideTitle = session.Simulated && bannerTitle.Right + gap + boardWidth <= width - inset;
@@ -261,7 +257,8 @@ namespace ArtCapture
             banner.Top = 0;
             bool sidebar = width < Px(520);
             bool compactHint = sidebar && (plotScroll.Visible || overlay.Visible);
-            modeHint.Font = compactHint ? UiTheme.SidebarHint : modeHint.Parent.Font;
+            modeHint.Font = UiTheme.Hint;
+            limitLabel.Font=UiTheme.Hint;
             int hintWidth = compactHint ? Math.Min(width, Math.Max(inner, modeHint.PreferredWidth)) : inner;
             modeHint.SetBounds(Math.Min(gap, width - hintWidth), hasPlots ? gap : banner.Bottom + gap, hintWidth,
                 modeHint.GetPreferredSize(new Size(hintWidth, 0)).Height + 2);
@@ -329,7 +326,7 @@ namespace ArtCapture
             }
             int count = frames.Count;
             if (count == 0) return;
-            int gap = Px(2);
+            int gap = Px(4);
             int gaps = (count - 1) * gap;
             int minimumCanvas = Px(ClientSize.Width < Px(800) ? 96 : 65);
             int minRow = frames.Max(f => f.MinimumRowHeight(width - 2 * gap, minimumCanvas));

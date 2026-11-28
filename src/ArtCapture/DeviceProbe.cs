@@ -14,6 +14,7 @@ namespace ArtCapture
         public string Summary;
         public int StandardCandidates,WideCandidates;
         public readonly List<string> Present8586Ids = new List<string>();
+        public readonly List<SlotEvidence> SlotDevices = new List<SlotEvidence>();
         public string Notes;
     }
 
@@ -27,7 +28,7 @@ namespace ArtCapture
             try
             {
                 result.DriverDetected = LookForDriver(notes);
-                result.DeviceDetected = LookForDevices(notes, devices, result.Present8586Ids);
+                result.DeviceDetected = LookForDevices(notes, devices, result.Present8586Ids, result.SlotDevices);
             }
             catch (Exception ex)
             {
@@ -166,7 +167,7 @@ namespace ArtCapture
                 || lower.IndexOf("pxie8586") >= 0;
         }
 
-        static bool LookForDevices(List<string> notes, List<string> devices, List<string> presentIds)
+        static bool LookForDevices(List<string> notes, List<string> devices, List<string> presentIds, List<SlotEvidence> slots)
         {
             try
             {
@@ -184,7 +185,11 @@ namespace ArtCapture
                             string maker = Convert.ToString(item["Manufacturer"]);
                             string id = Convert.ToString(item["DeviceID"]);
                             if (id.StartsWith(@"PCI\VEN_1E42&DEV_8586&", StringComparison.OrdinalIgnoreCase)
-                                && object.Equals(item["Present"], true)) presentIds.Add(id);
+                                && object.Equals(item["Present"], true))
+                            {
+                                presentIds.Add(id);
+                                slots.Add(SlotEvidence.Read(id, name, notes));
+                            }
                             if (string.IsNullOrEmpty(name) && string.IsNullOrEmpty(maker))
                             {
                                 continue;
@@ -197,6 +202,7 @@ namespace ArtCapture
             catch (Exception ex)
             {
                 presentIds.Clear();
+                slots.Clear();
                 notes.Add("即插即用查询失败：" + OneLine(ex.Message));
                 return false;
             }

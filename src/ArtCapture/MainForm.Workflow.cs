@@ -36,7 +36,8 @@ namespace ArtCapture
             openCsv = Command("打开CSV", OpenCsv);
             openCsv.Name = "openCsv";
             toolbarTips.SetToolTip(openCsv, "离线回看 1～5 张卡的波形 (Ctrl+O)");
-            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv });
+            checkUpdate=Command("检查更新",ShowUpdateDialog); checkUpdate.Name="checkUpdate";
+            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv, checkUpdate });
         }
 
         void LayoutStatusButtons(int gap, int y)
@@ -44,8 +45,9 @@ namespace ArtCapture
             int right = openDirectory.Visible ? openDirectory.Left : detailsButton.Left;
             autoSaveCsv.SetBounds(right - Px(83), y, Px(80), Px(24));
             openCsv.SetBounds(autoSaveCsv.Left - Px(79), y, Px(76), Px(24));
+            checkUpdate.SetBounds(openCsv.Left-Px(92),y,Px(89),Px(24));
             actionNote.AutoEllipsis = true;
-            actionNote.SetBounds(gap, y, Math.Max(1, openCsv.Left - 2 * gap), Px(24));
+            actionNote.SetBounds(gap, y, Math.Max(1, checkUpdate.Left - 2 * gap), Px(24));
         }
 
         void ToggleAutoSave()

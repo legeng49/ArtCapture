@@ -43,6 +43,8 @@ namespace ArtCapture
         public string Model;
         public string DeviceId;
         public string SlotLabel;
+        public int PhysicalSlot;
+        public bool ManualSlot;
         public string ResourceName;
         public string DiscoveryIssue;
         public string[] Ranges { get { return CardRanges.ForModel(Model); } }
