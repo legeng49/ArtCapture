@@ -78,6 +78,7 @@ namespace ArtCapture
         ModernButton overlayTime,preNoiseCompare,recommendFilter,clearNotch;
         readonly Label comparison=new Label{AutoSize=true};
         readonly Label estimateClipNotice=new Label{Name="estimateClipNotice",AutoSize=true,Font=UiTheme.Hint,Visible=false};
+        ContextMenuStrip activeMenu;
         Action fitFrequencyPage;
         CancellationTokenSource running;
         bool building=true,relative,welch=true,removeMean=true,detrend,laying;
@@ -482,8 +483,16 @@ namespace ArtCapture
             estimateClipNotice.ForeColor=clipNotice.ForeColor=t.Warning;comparison.ForeColor=t.TextPrimary;
             shortcuts.ForeColor=t.TextMuted;status.ForeColor=interval.ForeColor=t.TextSecondary;Invalidate(true);
         }
-        void Menu(Control anchor,Action<ContextMenuStrip> fill){var m=new ContextMenuStrip{Font=UiTheme.Sidebar,BackColor=UiTheme.Current.SurfaceBack,ForeColor=UiTheme.Current.TextPrimary};
-            fill(m);m.Closed+=delegate{m.Dispose();};m.Show(anchor,new Point(0,anchor.Height));}
+        void Menu(Control anchor, Action<ContextMenuStrip> fill)
+        {
+            // WinForms closes a dropdown before dispatching the item's Click event.
+            if (activeMenu != null) activeMenu.Dispose();
+            activeMenu = new ContextMenuStrip {
+                Font = UiTheme.Sidebar, BackColor = UiTheme.Current.SurfaceBack, ForeColor = UiTheme.Current.TextPrimary
+            };
+            fill(activeMenu);
+            activeMenu.Show(anchor, new Point(0, anchor.Height));
+        }
         void ChannelMenu(){Menu(pick,m=>{
             foreach(var group in available.GroupBy(t=>t.Record)){var parent=new ToolStripMenuItem("第"+group.Key.CardIndex+"卡 · 第"+group.Key.RoundNumber+"轮");m.Items.Add(parent);
                 foreach(var t in group){var item=new ToolStripMenuItem("CH"+t.Channel){Checked=selected.Contains(t)};parent.DropDownItems.Add(item);
@@ -597,7 +606,16 @@ namespace ArtCapture
             Arrange();
         }
         void AddStat(string label,Func<WaveStatistics,string> value){var r=Main;stats.Rows.Add(label,value(r.Stats),r.FilterStats==null?"—":value(r.FilterStats),r.ResidualStats==null?"—":value(r.ResidualStats));}
-        protected override void Dispose(bool disposing){if(disposing){UiTheme.ThemeChanged-=Restyle;if(running!=null)running.Cancel();big.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) {
+                UiTheme.ThemeChanged -= Restyle;
+                if (running != null) running.Cancel();
+                if (activeMenu != null) activeMenu.Dispose();
+                big.Dispose();
+            }
+            base.Dispose(disposing);
+        }
         void Copy(){if(Main!=null)Clipboard.SetText(Summary("\t"));}
         string Summary(string separator){
             var sb=new StringBuilder("通道,主频_Hz,主噪声_Hz,SNR_dB,SINAD_dB,THD_pct,Vpp_mV,RMS_mV,延迟_点,延迟_s,相关系数,相位_deg,幅比".Replace(",",separator));

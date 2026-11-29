@@ -44,6 +44,22 @@ public static class VisualWindows {
         IntPtr h=Child(form,caption);
         return h!=IntPtr.Zero && IsWindowEnabled(h) && PostMessage(h,0x00F5,IntPtr.Zero,IntPtr.Zero);
     }
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+    public static void RaiseTestWindow(IntPtr window) {
+        SetWindowPos(window,new IntPtr(-1),0,0,0,0,3);
+    }
+    public static bool ClickPoint(int process,int x,int y) {
+        uint owner;
+        var point=new Point(x,y);
+        GetWindowThreadProcessId(WindowFromPoint(point),out owner);
+        if(owner!=process || !SetCursorPos(x,y)) return false;
+        GetWindowThreadProcessId(WindowFromPoint(point),out owner);
+        if(owner!=process) return false;
+        mouse_event(2,0,0,0,UIntPtr.Zero);
+        mouse_event(4,0,0,0,UIntPtr.Zero);
+        return true;
+    }
     public static void Position(IntPtr window, int x, int y, int w, int h) {
         if(!SetWindowPos(window,IntPtr.Zero,x,y,w,h,0x14)) throw new InvalidOperationException("SetWindowPos");
     }

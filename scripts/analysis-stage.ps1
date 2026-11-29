@@ -125,7 +125,7 @@ function CheckBundleFiles([string]$folder,[string[]]$names) {
     $report=[IO.File]::ReadAllText($path)
     $list=@(($report -split '【导出文件清单】')[-1].Trim() -split '\r?\n')
     Check ($list.Count -eq $names.Count -and !(Compare-Object $names $list)) '报告文件清单与目录不同'
-    foreach($word in 'ArtCapture 0.5.4.0','导出时间','主参考通道','预触发 P','公共选段','相对触发时间','ENBW','SNR','SINAD','THD','去偏基准','脉冲能量'){
+    foreach($word in ("ArtCapture "+$asm.GetName().Version.ToString()),'导出时间','主参考通道','预触发 P','公共选段','相对触发时间','ENBW','SNR','SINAD','THD','去偏基准','脉冲能量'){
         Check ($report.Contains($word)) "报告缺少 $word"
     }
     return $report
