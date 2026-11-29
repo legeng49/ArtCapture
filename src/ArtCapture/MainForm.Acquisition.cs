@@ -63,6 +63,7 @@ namespace ArtCapture
 
         void OnStartClick(object sender, EventArgs e)
         {
+            CloseAnalysis();
             if (AcquisitionSettingsLocked || detectingCards || offlineRecords != null || writingAutomaticCsv) return;
             string error;
             FrozenRound round = TryFreeze(out error);

@@ -116,6 +116,9 @@
     <Compile Include="DmcResources.cs" />
     <Compile Include="DmcHardwareRefresh.cs" />
     <Compile Include="AcquisitionTypes.cs" />
+    <Compile Include="SignalAnalysis.cs" />
+    <Compile Include="AnalysisPlot.cs" />
+    <Compile Include="AnalysisView.cs" />
     <Compile Include="SampleExtrema.cs" />
     <Compile Include="AcquisitionTrace.cs" />
     <Compile Include="SimulatedBackend.cs" />

@@ -140,19 +140,20 @@ namespace ArtCapture
             {
                 Name = name,
                 Text = caption(),
+                Font = compareBar.Font,
                 Height = Px(26),
                 Margin = new Padding(2, 2, 2, 2),
                 Role = state == null ? ButtonRole.Secondary : ButtonRole.Toggle,
                 DimWhenOff = name == "linkZoom" || name == "linkCursor" || name == "triggerLines",
                 Checked = state != null && state()
             };
-            b.Width = TextRenderer.MeasureText(b.Text, Font).Width + Px(8);
+            b.Width = TextRenderer.MeasureText(b.Text, b.Font, Size.Empty, TextFormatFlags.NoPadding).Width + Px(10);
             b.Click += delegate
             {
                 click();
                 b.Text = caption();
                 b.Checked = state != null && state();
-                b.Width = TextRenderer.MeasureText(b.Text, Font).Width + Px(8);
+                b.Width = TextRenderer.MeasureText(b.Text, b.Font, Size.Empty, TextFormatFlags.NoPadding).Width + Px(10);
                 b.Invalidate();
                 LayoutWorkBody();
             };
@@ -183,6 +184,8 @@ namespace ArtCapture
                 hit = child;
             }
             var combo = hit as ThemedComboBox;
+            var analysisPlot = hit as AnalysisPlot;
+            if (analysisPlot != null) { analysisPlot.WheelAt(screen, wheel); return true; }
             if (combo != null)
             {
                 combo.AdjustByWheel(wheel);
@@ -274,6 +277,7 @@ namespace ArtCapture
                 ExportPng(null);
             });
             compareBar.Controls.Add(delta);
+            CompareAction("openAnalysis", () => "数据分析", null, delegate { OpenAnalysis(null); });
             workspace.Controls.Add(compareBar);
             workspace.Controls.Add(overlay);
             multiReadPanel.Controls.Add(multiReadValues);
@@ -313,6 +317,7 @@ namespace ArtCapture
 
         void BindFrame(WaveFrame frame)
         {
+            frame.AnalysisRequested += OpenAnalysis;
             frame.EnhancedOverlay = true;
             frame.ViewRangeChanged += delegate (WaveFrame source, int a, int b)
             {
@@ -351,6 +356,37 @@ namespace ArtCapture
                     target.ApplyVisibility(channel, action, visible);
                 UpdateComparison();
             };
+        }
+
+        AnalysisView analysis;
+        void OpenAnalysis(WaveFrame source)
+        {
+            if (analysis != null || AcquisitionSettingsLocked) return;
+            var tracks = new System.Collections.Generic.List<AnalysisTrace>();
+            AnalysisTrace initial = null;
+            foreach (var f in waveFrames.Values.Where(v => v.ShownRecord != null).OrderBy(v => v.ShownRecord.CardIndex))
+                foreach (int ch in f.ShownRecord.Channels)
+                {
+                    var t = new AnalysisTrace { Record = f.ShownRecord, Channel = ch, ViewFirst = f.First, ViewLast = f.Last };
+                    tracks.Add(t);
+                    if (f == source && ch == f.AnalysisChannel) initial = t;
+                }
+            if (tracks.Count == 0) return;
+            analysis = new AnalysisView(tracks, initial ?? tracks.FirstOrDefault(t => source != null && t.Record == source.ShownRecord) ?? tracks[0]);
+            analysis.CloseRequested += CloseAnalysis;
+            workspace.Controls.Add(analysis);
+            analysis.BringToFront();
+            LayoutWorkBody();
+            analysis.Recalculate();
+        }
+
+        void CloseAnalysis()
+        {
+            if (analysis == null) return;
+            var previous = analysis;
+            analysis = null;
+            previous.Dispose();
+            LayoutWorkBody();
         }
 
         int LayoutMultiRead(int x, int width, int bottom, bool show)

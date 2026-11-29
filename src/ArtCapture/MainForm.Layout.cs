@@ -109,6 +109,16 @@ namespace ArtCapture
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (analysis != null)
+            {
+                if ((keyData == Keys.Left || keyData == Keys.Right) && analysis.TimePlot.ContainsFocus &&
+                    analysis.TimePlot.Step(keyData == Keys.Left ? -1 : 1)) return true;
+                if (keyData == Keys.Escape) { CloseAnalysis(); return true; }
+                if (keyData == (Keys.Control | Keys.O)) { OpenCsv(); return true; }
+                if (keyData == Keys.F5 && startButton.Enabled) { startButton.PerformClick(); return true; }
+                if (keyData == Keys.F11) { ToggleFullscreen(); return true; }
+                return base.ProcessCmdKey(ref msg,keyData);
+            }
             if (keyData == (Keys.Control | Keys.T) && waveFrames.Count > 0) { FocusTrigger(); return true; }
             if (HandleReadoutKey(keyData, Clipboard.SetText)) return true;
             if (keyData == (Keys.Control | Keys.O)) { OpenCsv(); return true; }
@@ -181,6 +191,12 @@ namespace ArtCapture
                 int pad = Px(3);
                 int width = Math.Max(1, workspace.ClientSize.Width - 2 * pad);
                 int height = Math.Max(1, workspace.ClientSize.Height - 2 * pad);
+                if (analysis != null)
+                {
+                    foreach (Control c in new Control[]{workScroll,sidebarDivider,plotScroll,overlay,compareBar,multiReadPanel,detailsPanel})
+                        if (c != null) c.Visible = false;
+                    return;
+                }
                 if(detailsPanel!=null){
                     height -= LayoutDetails(pad, width, height);
                 }

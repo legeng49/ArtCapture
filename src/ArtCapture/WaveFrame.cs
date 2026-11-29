@@ -191,11 +191,14 @@ namespace ArtCapture
             canvas.ContextMenuStrip = menu;
         }
 
+        internal event Action<WaveFrame> AnalysisRequested;
+        internal int AnalysisChannel { get { return SelectedChannel(); } }
         ContextMenuStrip BuildWaveMenu()
         {
             var menu = new ContextMenuStrip();
             var saveItem = menu.Items.Add("保存该框所示轮次", null, OnSaveMenu);
             menu.Opening += delegate { saveItem.Enabled = !OfflineReview; };
+            menu.Items.Add("在数据分析中打开…", null, delegate { if (AnalysisRequested != null) AnalysisRequested(this); });
             AddMenu(menu);
             return menu;
         }

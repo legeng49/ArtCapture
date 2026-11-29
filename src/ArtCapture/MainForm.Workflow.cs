@@ -137,6 +137,7 @@ namespace ArtCapture
 
         async void OpenCsv()
         {
+            CloseAnalysis();
             if (loadingCsv || AcquisitionSettingsLocked || detectingCards || closingAfterCleanup) return;
             string[] paths;
             using (var picker = new OpenFileDialog { Multiselect = true, Filter = "ArtCapture CSV (*.csv)|*.csv",
@@ -151,6 +152,7 @@ namespace ArtCapture
 
         async Task LoadCsvFiles(string[] paths)
         {
+            CloseAnalysis();
             if (IsDisposed || Disposing || AcquisitionSettingsLocked || detectingCards || closingAfterCleanup) return;
             loadingCsv = true;
             activeExports++;

@@ -307,6 +307,7 @@ namespace ArtCapture
             bar.Controls.Add(targetCombo);
             settingsButton = new ModernButton { Text = "采集设置", Name = "settingsView", Enabled = false };
             settingsButton.Click += delegate {
+                if (analysis != null) CloseAnalysis();
                 if (offlineRecords != null) ReturnToCapture();
                 else { showSidebar = !workScroll.Visible; LayoutWorkBody(); }
             };

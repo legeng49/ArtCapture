@@ -1,5 +1,5 @@
 ﻿param([string]$Exe=(Join-Path $PSScriptRoot '..\build\x64\Release\ArtCapture.exe'),
-      [string]$Output=(Join-Path $PSScriptRoot '..\build\desktop-visual'))
+      [string]$Output=(Join-Path $PSScriptRoot '..\build\desktop-visual'), [switch]$Analysis)
 $ErrorActionPreference='Stop'
 if (![Environment]::Is64BitProcess) { throw '请用 x64 Windows PowerShell 运行。' }
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -64,6 +64,15 @@ try{
     Save-Shot $dialog 'export-directory'
     Click-On $dialog '取消'
     Wait-For {[VisualWindows]::Dialog($app.Id,'选择本轮CSV目录') -eq [IntPtr]::Zero} '关闭导出对话框'
+    if($Analysis){
+        Click-On $main '数据分析'
+        Wait-For {[VisualWindows]::Child($main,'← 返回波形') -ne [IntPtr]::Zero} '分析页'
+        Save-Shot $main 'analysis-native-light'
+        Click-On $main '深色主题'
+        Click-On $main '时域与脉冲'
+        Save-Shot $main 'analysis-native-dark'
+        Click-On $main '← 返回波形'
+    }
 }finally{
     if($app){if(!$app.HasExited){[void]$app.CloseMainWindow();if(!$app.WaitForExit(5000)){$app.Kill()}};$app.Dispose()}
     if($previous -ne [IntPtr]::Zero){[void][VisualWindows]::SetThreadDpiAwarenessContext($previous)}
