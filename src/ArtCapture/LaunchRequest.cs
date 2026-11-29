@@ -19,7 +19,9 @@ namespace ArtCapture
         public int InitialPoints;
         public int InitialPreTrigger;
         public List<string> SimFaults = new List<string>();
+#if SELF_TEST
         public string SdkSelfTestPath;
+#endif
         public string Error;
 
         public static LaunchRequest Parse(string[] args)
@@ -175,6 +177,7 @@ namespace ArtCapture
                     }
                     request.SimShape = shape;
                 }
+#if SELF_TEST
                 else if (IsOption(arg, "--sdk-selftest", out inline))
                 {
                     string path = ReadValue(args, ref i, inline, "--sdk-selftest", request);
@@ -184,6 +187,7 @@ namespace ArtCapture
                     }
                     request.SdkSelfTestPath = path;
                 }
+#endif
                 else if (IsOption(arg, "--sim-fault", out inline))
                 {
                     string fault = ReadValue(args, ref i, inline, "--sim-fault", request);

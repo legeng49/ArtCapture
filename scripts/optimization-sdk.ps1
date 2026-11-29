@@ -1,6 +1,7 @@
 param([string]$Exe = (Join-Path $PSScriptRoot '..\build\x64\Release\ArtCapture.exe'))
 $ErrorActionPreference = 'Stop'
-$assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Exe))
+$selfTest = (Resolve-Path (Join-Path (Split-Path -Parent $Exe) '../SelfTest/ArtCapture.exe')).Path
+$assembly = [Reflection.Assembly]::LoadFile($selfTest)
 $private = [Reflection.BindingFlags]'NonPublic,Static'
 $hardware = $assembly.GetType('ArtCapture.HardwareRound')
 $product = $assembly.GetType('ArtCapture.ProductPath')

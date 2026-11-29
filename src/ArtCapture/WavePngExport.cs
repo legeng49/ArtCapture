@@ -144,7 +144,7 @@ namespace ArtCapture
 
         public static double Range(StoredRecord r)
         {
-            return r.Range == CardRanges.TenVolts ? 10000 : r.Range == CardRanges.FiveVolts ? 5000 : r.Range == CardRanges.OneVolt ? 1000 : 0;
+            return CardRanges.FullScaleMillivolts(r.Range);
         }
 
         public bool Limits(WaveTrace line, out int from, out int to, out double low, out double high)

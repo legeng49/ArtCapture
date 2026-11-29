@@ -41,6 +41,11 @@
     <Optimize>true</Optimize>
     <DefineConstants>TRACE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'SelfTest'">
+    <DebugType>none</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>TRACE;SELF_TEST</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup>
     <OutputPath>..\..\build\$(Platform)\$(Configuration)\</OutputPath>
     <IntermediateOutputPath>..\..\build\obj\$(Platform)\$(Configuration)\</IntermediateOutputPath>
@@ -131,6 +136,7 @@
     <Compile Include="MainForm.Sampling.cs" />
     <Compile Include="MainForm.Workflow.cs" />
     <Compile Include="SdkBackend.cs" />
+    <Compile Include="SdkSelfTest.cs" Condition="'$(Configuration)' == 'SelfTest'" />
     <Compile Include="HardwareRound.cs" />
     <Compile Include="NativeArtScope.cs" />
     <Compile Include="UiTheme.cs" />

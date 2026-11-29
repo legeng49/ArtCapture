@@ -2,9 +2,18 @@
 $log = Join-Path $Root 'build\verify-sdk\selftest.log'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
 if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-$captureFolder = Join-Path (Split-Path -Parent $Exe) 'AcquisitionLogs'
+$selfTest = (Resolve-Path (Join-Path (Split-Path -Parent $Exe) '../SelfTest/ArtCapture.exe')).Path
+$release=[Reflection.Assembly]::LoadFrom($Exe)
+foreach($type in 'ProductPath','RecordingArtScope','SdkSelfTest'){
+    if($release.GetType("ArtCapture.$type")){Fail "Release contains $type"}
+}
+$argumentReport=Join-Path (Split-Path -Parent $log) 'rejected.txt'
+$check=Start-Process -FilePath $Exe -ArgumentList @('--shell-report',('"' + $argumentReport + '"'),'--sdk-selftest') -Wait -PassThru
+if($check.ExitCode -ne 2 -or [IO.File]::ReadAllText($argumentReport) -notmatch 'sdk-selftest'){Fail 'Release accepted self-test argument'}
+'Release: all three self-test types absent; --sdk-selftest rejected (2)'
+$captureFolder = Join-Path (Split-Path -Parent $selfTest) 'AcquisitionLogs'
 $previousLogs = @(Get-ChildItem -LiteralPath $captureFolder -Filter 'capture-*.txt' -ErrorAction SilentlyContinue | ForEach-Object Name)
-$proc = Start-Process -FilePath $Exe -ArgumentList @('--sdk-selftest', $log) -Wait -PassThru
+$proc = Start-Process -FilePath $selfTest -ArgumentList @('--sdk-selftest', $log) -Wait -PassThru
 $code = $proc.ExitCode
 Write-Output "sdk-selftest exit=$code"
 if ($code -ne 0) { Fail "sdk selftest exit $code" }

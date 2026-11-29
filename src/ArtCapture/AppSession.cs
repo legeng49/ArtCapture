@@ -13,6 +13,11 @@ namespace ArtCapture
         static readonly string[] wide = { OneVolt, TenVolts };
         static readonly string[] unknown = new string[0];
 
+        public static double FullScaleMillivolts(string range)
+        {
+            return range == OneVolt ? 1000 : range == FiveVolts ? 5000 : range == TenVolts ? 10000 : 0;
+        }
+
         public static string[] ForModel(string model)
         {
             if (model == "PXIe8586-D0") return wide;

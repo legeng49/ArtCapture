@@ -22,6 +22,7 @@ namespace ArtCapture
         public AnalysisRange Range = AnalysisRange.After;
         public AnalysisWindow Window = AnalysisWindow.Hann;
         public bool Welch = true, RemoveMean = true, Detrend = false;
+        public int SpectrogramWindow = 0;
         public bool PreNoiseCompare, EnableDampedFit, EnableSpectrogram;
         public int Segment = 4096, First = 0, Last = 0;
         public double Threshold = 10, LowHz = 0, HighHz = 0;
@@ -80,6 +81,8 @@ namespace ArtCapture
     }
     sealed class DampedFitResult
     {
+        public const double ReliableRSquared = .9;
+        public bool IsReliable { get { return !double.IsNaN(RSquared) && RSquared >= ReliableRSquared; } }
         public double FdHz, F0Hz, PeriodSec, AlphaPerSec, DecayTimeSec, DampingRatio, RSquared, RmseMv;
         public double NegativePeak=double.NaN, NegativeTime=double.NaN, PositivePeak=double.NaN, PositiveTime=double.NaN;
         public double[] FitCurve, BaselineCurve, FitResidual;
@@ -175,7 +178,8 @@ namespace ArtCapture
             if(count<32)return null;
             int window=count<128?Math.Min(32,count/2):Math.Min(1024,Math.Max(64,32*(count/64)));
             // Oversample the frequency grid of short frames; true resolution is set by window length.
-            int fft=Math.Min(1024,Math.Max(256,NextPower(window)*4));
+            if(o.SpectrogramWindow>0)window=Math.Max(32,Math.Min(count,o.SpectrogramWindow));
+            int fft=window>=1024?NextPower(window):Math.Min(1024,Math.Max(256,NextPower(window)*4));
             // Keep at least two thirds of the nominal window at either end. Shorter tapered
             // fragments can move a low-frequency peak when they contain less than a cycle.
             int margin=(window+5)/6,centerSpan=count-1-2*margin;
@@ -311,7 +315,7 @@ namespace ArtCapture
         {
             return MeasurePulse(x,first,n,rate,token,0);
         }
-        static WaveStatistics MeasurePulse(double[] x,int first,int n,double rate,CancellationToken token,int preTriggerPoints){
+        static WaveStatistics MeasurePulse(double[] x,int first,int n,double rate,CancellationToken token,int preTriggerPoints,double fullScaleMv=0){
             var s=new WaveStatistics{Min=x[first],Max=x[first],AbsPeakIndex=first};
             int baselineStart=preTriggerPoints>=16?0:first;
             int baselineCount=preTriggerPoints>=16?Math.Min(x.Length,Math.Min(256,preTriggerPoints)):Math.Min(n,Math.Max(4,Math.Min(32,n/20)));
@@ -332,10 +336,11 @@ namespace ArtCapture
             s.AcRms=Math.Sqrt(Math.Max(0,m2/n)); s.Rms=Math.Sqrt(s.AcRms*s.AcRms+s.Mean*s.Mean);
             s.Crest=s.Rms>0?Math.Max(Math.Abs(s.Min),Math.Abs(s.Max))/s.Rms:double.NaN;
             if(s.Vpp<=0)return s;
-            int lowRun=0,highRun=0;double tolerance=.002*s.Vpp;
+            int lowRun=0,highRun=0;double tolerance=fullScaleMv>0?fullScaleMv/2048:1e-6;
+            double lower=fullScaleMv>0?-fullScaleMv:s.Min, upper=fullScaleMv>0?fullScaleMv:s.Max;
             for(int i=first;i<first+n;i++){
-                lowRun=x[i]-s.Min<=tolerance?lowRun+1:0;
-                highRun=s.Max-x[i]<=tolerance?highRun+1:0;
+                lowRun=x[i]-lower<=tolerance?lowRun+1:0;
+                highRun=upper-x[i]<=tolerance?highRun+1:0;
                 s.ClippedRun=Math.Max(s.ClippedRun,Math.Max(lowRun,highRun));
             }
             // Estimate plateau levels from a bounded, evenly spaced sample; reject continuous/non-bimodal signals.
@@ -382,7 +387,7 @@ namespace ArtCapture
             Parallel.For(0,traces.Length,opts,i=>{
                 var t=traces[i];int first=lo+t.Record.PreTriggerPoints;
                 results[i]=new AnalysisResult{Trace=t,First=first,Last=first+count-1,
-                    Stats=MeasurePulse(t.Data,first,count,t.Record.SampleRateHertz,token,t.Record.PreTriggerPoints),
+                    Stats=MeasurePulse(t.Data,first,count,t.Record.SampleRateHertz,token,t.Record.PreTriggerPoints,CardRanges.FullScaleMillivolts(t.Record.Range)),
                     Spectrum=Spectrum(t.Data,first,count,t.Record.SampleRateHertz,o,token)};
             });
             var main=results[Array.IndexOf(traces,primary)];
@@ -410,12 +415,21 @@ namespace ArtCapture
         }
         internal static int[] LocateBurst(double[] x,double rate)
         {
-            if(x==null || x.Length<32 || !(rate>0))return null;
-            // A median of three suppresses both edges of a one-sample spike.
-            var smooth=new double[x.Length];
-            for(int i=1;i<x.Length-1;i++)
-                smooth[i]=Math.Max(Math.Min(x[i-1],x[i]),Math.Min(Math.Max(x[i-1],x[i]),x[i+1]));
-            smooth[0]=smooth[1];smooth[x.Length-1]=smooth[x.Length-2];
+            return LocateBurst(x,rate,0,x==null?-1:x.Length-1,200e-6);
+        }
+
+        internal static int[] LocateBurst(double[] x,double rate,int searchStart,int searchEnd,double maxWindowSec)
+        {
+            if(x==null || !(rate>0))return null;
+            int origin=Math.Max(0,searchStart),length=Math.Min(searchEnd,x.Length-1)-origin+1;
+            if(length<32)return null;
+            // Median of three within the search interval; samples outside cannot influence onset.
+            var smooth=new double[length];
+            for(int j=1;j<length-1;j++){
+                int i=origin+j;
+                smooth[j]=Math.Max(Math.Min(x[i-1],x[i]),Math.Min(Math.Max(x[i-1],x[i]),x[i+1]));
+            }
+            smooth[0]=smooth[1];smooth[length-1]=smooth[length-2];
             x=smooth;
             int prefix=Math.Min(64,Math.Max(4,x.Length/16));
             double mean=0,m2=0,min=x[0],max=x[0];
@@ -430,7 +444,8 @@ namespace ArtCapture
             threshold=Math.Max(.005*span,threshold);
             for(int i=1;i<x.Length;i++)if(Math.Abs(x[i]-x[i-1])>=threshold){
                 int first=i+Math.Min((int)Math.Round(.4e-6*rate),(x.Length-i)/20);
-                int count=Math.Min(x.Length-first,Math.Max(64,(int)Math.Round(200e-6*rate)));
+                int count=x.Length-first;
+                if(maxWindowSec>0)count=(int)Math.Min(count,Math.Round(maxWindowSec*rate));
                 if(count<32)return null;
                 // Estimate period from alternating prominent extrema. Local peak-to-peak
                 // amplitude is insensitive to DC and can follow the decay through zero crossings.
@@ -460,9 +475,9 @@ namespace ArtCapture
                     peak=Math.Max(peak,envelope);
                     quiet=envelope<peak*.12?quiet+step:0;
                     if(quiet>=block && j>=3*period)
-                        return new[]{first,first+Math.Min(count-1,Math.Max(31,j))};
+                        return new[]{origin+first,origin+first+Math.Min(count-1,Math.Max(31,j))};
                 }
-                return new[]{first,first+count-1};
+                return new[]{origin+first,origin+first+count-1};
             }
             return null;
         }
@@ -474,25 +489,7 @@ namespace ArtCapture
             if(raw==null || first<0 || last>=raw.Length || last-first<15 || !(sampleRate>0) ||
                (filtered!=null && filtered.Length!=raw.Length))return null;
             double[] data=filtered??raw;
-            int count=last-first+1,n=Math.Min(2048,count);
-            double duration=(count-1)/sampleRate, maxAbs=0,mean=0;
-            var u=new double[n];var y=new double[n];var weights=new double[n];
-            for(int j=0;j<n;j++){
-                int i=first+(int)((long)j*(count-1)/(n-1));
-                u[j]=(i-first)/(double)(count-1);y[j]=data[i];mean+=y[j];
-                maxAbs=Math.Max(maxAbs,Math.Abs(y[j]));weights[j]=1;
-            }
-            mean/=n;double energy=y.Sum(v=>(v-mean)*(v-mean));
-            if(energy<=1e-24*Math.Max(1,maxAbs*maxAbs)*n)return null;
-            if(filtered!=null){
-                double scale=energy/n*.01;
-                for(int j=0;j<n;j++){
-                    int center=first+(int)((long)j*(count-1)/(n-1));
-                    int a=Math.Max(first,center-2),b=Math.Min(last,center+2);
-                    double sum=0;for(int i=a;i<=b;i++){double d=raw[i]-filtered[i];sum+=d*d;}
-                    weights[j]=scale/(scale+sum/(b-a+1));
-                }
-            }
+            int count=last-first+1;
             int used=Math.Min(count,131072),fft=Math.Max(4096,NextPower(used));
             var spec=ComputeSpectrum(data,first,used,sampleRate,new AnalysisOptions{Welch=false,Detrend=true,Window=AnalysisWindow.Hann},token,used,fft,true);
             int guard=(int)Math.Ceiling(2.0*fft/used);
@@ -509,19 +506,57 @@ namespace ArtCapture
                 if(seeds.Count==4)seeds.RemoveAt(3);
                 seeds.Add(lowPeak);
             }
+            double fMax=seeds.Count==0?sampleRate/count:seeds.Max()*spec.Df;
+            int stride=Math.Min(Math.Max(1,(count-1)/15),Math.Max(1,(int)Math.Floor(sampleRate/(8*Math.Max(1,fMax)))));
+            int fullCount=1+(count-1)/stride;
+            // First differences remove DC. Subtract their mean to remove a linear baseline.
+            double slope=(data[first+(fullCount-1)*stride]-data[first])/(fullCount-1);
+            double acEnergy=0;
+            for(int j=1;j<fullCount;j++){
+                if((j&8191)==0)token.ThrowIfCancellationRequested();
+                int i=first+j*stride;
+                double d=data[i]-data[i-stride]-slope;acEnergy+=d*d;
+            }
+            if(acEnergy<=0)return null;
+            int half=1;double cumulative=0;
+            for(;half<fullCount-1;half++){
+                if((half&8191)==0)token.ThrowIfCancellationRequested();
+                int i=first+half*stride;double d=data[i]-data[i-stride]-slope;
+                cumulative+=d*d;if(cumulative>=acEnergy*.5)break;
+            }
+            // An exponential has half its energy within tau*ln(2)/2. Retain the
+            // high-energy region at the physical grid spacing; never stretch the grid.
+            int n=(int)Math.Min(fullCount,Math.Min(32768,Math.Max(512L,24L*half)));
+            double duration=(n-1)*stride/sampleRate;
+            var u=new double[n];var y=new double[n];var weights=new double[n];
+            double mean=0,maxAbs=0;
+            for(int j=0;j<n;j++){
+                u[j]=j/(double)(n-1);y[j]=data[first+j*stride];mean+=y[j];
+                maxAbs=Math.Max(maxAbs,Math.Abs(y[j]));weights[j]=1;
+            }
+            mean/=n;double energy=y.Sum(v=>(v-mean)*(v-mean));
+            if(energy<=1e-24*Math.Max(1,maxAbs*maxAbs)*n)return null;
+            if(filtered!=null){
+                double scale=energy/n*.01;
+                for(int j=0;j<n;j++){
+                    int center=first+j*stride,a=Math.Max(first,center-2),b=Math.Min(last,center+2);
+                    double sum=0;for(int i=a;i<=b;i++){double d=raw[i]-filtered[i];sum+=d*d;}
+                    weights[j]=scale/(scale+sum/(b-a+1));
+                }
+            }
             double early=0,late=0;
             for(int i=0;i<n/3;i++){early+=Math.Pow(y[i]-mean,2);late+=Math.Pow(y[n-1-i]-mean,2);}
             double env=Math.Max(.02,Math.Min(12,.75*Math.Log((early+1e-30)/(late+1e-30))));
             double best=double.PositiveInfinity,cycles=0,decay=0;
             double[] coeff=null;
             Action<double,double> trial=(f,a)=>{
-                if(f<.35 || f>=(count-1)*.5 || a<=0 || a>80)return;
+                if(f<.35 || f>=(n-1)*.49 || a<=0 || a>Math.Max(80,.25*duration*sampleRate))return;
                 token.ThrowIfCancellationRequested();
-                double[] beta;double err=ProjectDamped(u,y,weights,f,a,n==count,out beta);
+                double[] beta;double err=ProjectDamped(u,y,weights,f,a,out beta);
                 if(err<best){best=err;cycles=f;decay=a;coeff=beta;}
             };
             foreach(int peak in seeds)
-                foreach(double a in new[]{.1,env,3.0,10.0})trial(peak*spec.Df*duration,a);
+                foreach(double a in new[]{.1,env,3.0,10.0,.5*Math.Log(2)*(n-1)/half})trial(peak*spec.Df*duration,a);
             // A fractional-cycle pulse may have no oscillatory maximum outside the DC lobe.
             foreach(double f in new[]{.35,.7,1.25})trial(f,env);
             if(coeff==null)return null;
@@ -531,18 +566,43 @@ namespace ArtCapture
                 trial(f-df,a);trial(f+df,a);trial(f,a-da);trial(f,a+da);
                 if(cycles==f && decay==a){df*=.5;da*=.5;}
             }
+            if(fullCount>n){
+                int finalCount=Math.Min(fullCount,262144);
+                Array.Resize(ref u,finalCount);Array.Resize(ref y,finalCount);Array.Resize(ref weights,finalCount);
+                for(int j=n;j<finalCount;j++){
+                    if((j&8191)==0)token.ThrowIfCancellationRequested();
+                    u[j]=j/(double)(n-1);y[j]=data[first+j*stride];weights[j]=1;
+                }
+                best=double.PositiveInfinity;trial(cycles,decay);
+                if(finalCount>n && n==32768){
+                    df=Math.Min(.05,cycles*.001);da=decay*.01;
+                    for(int i=0;i<8;i++){
+                        double f=cycles,a=decay;
+                        trial(f-df,a);trial(f+df,a);trial(f,a-da);trial(f,a+da);
+                        df*=.5;da*=.5;
+                    }
+                }
+            }
             var result=new DampedFitResult{FdHz=cycles/duration,AlphaPerSec=decay/duration,
                 FitCurve=new double[raw.Length],BaselineCurve=new double[raw.Length],FitResidual=new double[raw.Length]};
             double w=2*Math.PI*result.FdHz,alpha=result.AlphaPerSec;
             result.F0Hz=Math.Sqrt(w*w+alpha*alpha)/(2*Math.PI);
             result.DecayTimeSec=1/alpha;result.PeriodSec=1/result.FdHz;result.DampingRatio=alpha/(2*Math.PI*result.F0Hz);
             double error=0,avg=0,m2=0;
+            double attenuation=Math.Exp(-alpha/sampleRate),stepCos=attenuation*Math.Cos(w/sampleRate),
+                stepSin=attenuation*Math.Sin(w/sampleRate),cosine=0,sine=0;
             for(int i=0;i<raw.Length;i++){
                 if((i&8191)==0)token.ThrowIfCancellationRequested();
                 if(i<first){result.FitCurve[i]=result.BaselineCurve[i]=result.FitResidual[i]=double.NaN;continue;}
                 double t=(i-first)/sampleRate,b=coeff[2]+coeff[3]*t/duration;
                 result.BaselineCurve[i]=b;
-                double value=b+Math.Exp(-alpha*t)*(coeff[0]*Math.Cos(w*t)+coeff[1]*Math.Sin(w*t));
+                if(((i-first)&255)==0){
+                    double envelope=Math.Exp(-alpha*t);
+                    cosine=envelope*Math.Cos(w*t);sine=envelope*Math.Sin(w*t);
+                }else{
+                    double next=cosine*stepCos-sine*stepSin;sine=sine*stepCos+cosine*stepSin;cosine=next;
+                }
+                double value=b+coeff[0]*cosine+coeff[1]*sine;
                 result.FitCurve[i]=value;
                 result.FitResidual[i]=data[i]-value;
                 if(i<=last){double d=data[i]-avg;avg+=d/(i-first+1);m2+=d*(data[i]-avg);error+=(data[i]-value)*(data[i]-value);}
@@ -551,7 +611,7 @@ namespace ArtCapture
             if(double.IsNaN(result.RSquared) || double.IsInfinity(result.RSquared) || result.RSquared < -1)return null;
             double phase=Math.Atan2(coeff[1],coeff[0])-Math.Atan(alpha/w);
             for(int j=(int)Math.Ceiling(-phase/Math.PI);j<5;j++){
-                double t=(phase+j*Math.PI)/w;if(t>duration)break;
+                double t=(phase+j*Math.PI)/w;if(t>(count-1)/sampleRate)break;
                 double peak=Math.Exp(-alpha*t)*(coeff[0]*Math.Cos(w*t)+coeff[1]*Math.Sin(w*t));
                 if(peak<0 && double.IsNaN(result.NegativeTime)){result.NegativeTime=t;result.NegativePeak=peak;}
                 if(peak>0 && double.IsNaN(result.PositiveTime)){result.PositiveTime=t;result.PositivePeak=peak;}
@@ -559,14 +619,14 @@ namespace ArtCapture
             return result;
         }
 
-        static double ProjectDamped(double[] t,double[] y,double[] weights,double f,double decay,bool uniform,out double[] beta)
+        static double ProjectDamped(double[] t,double[] y,double[] weights,double f,double decay,out double[] beta)
         {
             var m=new double[4,5];beta=new double[4];
             double yy=0,cc=0,cs=0,c=0,ct=0,cy=0,ss=0,s=0,st=0,sy=0,sum=0,time=0,value=0,tt=0,ty=0;
-            double step=1.0/(t.Length-1),atten=Math.Exp(-decay*step),angleStep=2*Math.PI*f*step;
+            double step=t[1]-t[0],atten=Math.Exp(-decay*step),angleStep=2*Math.PI*f*step;
             double stepCos=atten*Math.Cos(angleStep),stepSin=atten*Math.Sin(angleStep),cosine=1,sine=0;
             for(int i=0;i<t.Length;i++){
-                if(!uniform || (i&127)==0){
+                if((i&127)==0){
                     double envelope=Math.Exp(-decay*t[i]),angle=2*Math.PI*f*t[i];
                     cosine=envelope*Math.Cos(angle);sine=envelope*Math.Sin(angle);
                 }else{

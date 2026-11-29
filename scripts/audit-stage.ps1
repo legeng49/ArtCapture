@@ -1,7 +1,8 @@
 ﻿# Run in the 64-bit Windows PowerShell STA host from verify.ps1.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$assembly = [Reflection.Assembly]::LoadFrom($Exe)
+$selfTest = (Resolve-Path (Join-Path (Split-Path -Parent $Exe) '../SelfTest/ArtCapture.exe')).Path
+$assembly = [Reflection.Assembly]::LoadFile($selfTest)
 $private = [Reflection.BindingFlags]'NonPublic,Instance'
 $static = [Reflection.BindingFlags]'NonPublic,Static'
 function Product($method,[object[]]$arguments) {

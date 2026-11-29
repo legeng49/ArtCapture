@@ -1,7 +1,7 @@
 ﻿param(
     [ValidateSet('x64')]
     [string]$Platform = 'x64',
-    [ValidateSet('Release', 'Debug')]
+    [ValidateSet('Release', 'Debug', 'SelfTest')]
     [string]$Configuration = 'Release'
 )
 
@@ -66,6 +66,7 @@ if (-not (Test-Path -LiteralPath $msbuild)) {
 }
 Write-Output "MSBuild: $msbuild"
 
+if ($Configuration -eq 'SelfTest') { $Sln = Join-Path $Root 'src/ArtCapture/ArtCapture.csproj' }
 & $msbuild $Sln /nologo /v:m "/p:Configuration=$Configuration" "/p:Platform=$Platform"
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

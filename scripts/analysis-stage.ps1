@@ -1,6 +1,24 @@
-﻿param([string]$Exe,[string]$Output,[switch]$TruthOnly,[switch]$NativeDpi)
+﻿param([string]$Exe,[string]$Output,[switch]$TruthOnly,[switch]$NativeDpi,[switch]$HeadlessOnly,[string]$ReferenceArchive,[string]$ReferenceEntry="reference.csv")
 $ErrorActionPreference='Stop'
 if(!$Exe){$Exe=Join-Path $PSScriptRoot '..\build\x64\Release\ArtCapture.exe'}
+$archive=$ReferenceArchive
+function ReadRealSamples016 {
+    if([string]::IsNullOrWhiteSpace($archive)){return}
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip=[IO.Compression.ZipFile]::OpenRead($archive)
+    try{
+        $entry=$zip.GetEntry($ReferenceEntry);if(!$entry){throw '真实样本条目缺失'}
+        $reader=[IO.StreamReader]::new($entry.Open());$samples=[Collections.Generic.List[double]]::new()
+        try{while(!$reader.EndOfStream){
+            $cells=$reader.ReadLine().Split(',');$t=0.0;$v=0.0
+            if($cells.Length -ge 2 -and [double]::TryParse($cells[0],'Float',[Globalization.CultureInfo]::InvariantCulture,[ref]$t) -and [double]::TryParse($cells[1],'Float',[Globalization.CultureInfo]::InvariantCulture,[ref]$v)){$samples.Add(1000*$v)}
+        }}finally{$reader.Dispose()}
+    }finally{$zip.Dispose()}
+    return ,$samples.ToArray()
+}
+$realSamples016=ReadRealSamples016
+& (Join-Path $PSScriptRoot 'analysis-numeric-stage.ps1') -Exe $Exe -RealSamples $realSamples016
+if($HeadlessOnly){return}
 if(!$Output){$Output=Join-Path $PSScriptRoot '..\build\analysis-stage'}
 $outDir=[IO.Directory]::CreateDirectory($Output).FullName
 $temp=[IO.Directory]::CreateDirectory((Join-Path (Split-Path $PSScriptRoot) ('build\analysis-fixture-'+[guid]::NewGuid().ToString('N')))).FullName
@@ -125,7 +143,7 @@ function CheckBundleFiles([string]$folder,[string[]]$names) {
     $report=[IO.File]::ReadAllText($path)
     $list=@(($report -split '【导出文件清单】')[-1].Trim() -split '\r?\n')
     Check ($list.Count -eq $names.Count -and !(Compare-Object $names $list)) '报告文件清单与目录不同'
-    foreach($word in ("ArtCapture "+$asm.GetName().Version.ToString()),'导出时间','主参考通道','预触发 P','公共选段','相对触发时间','ENBW','SNR','SINAD','THD','去偏基准','脉冲能量'){
+    foreach($word in ("ArtCapture "+$asm.GetName().Version.ToString()),'导出时间','主参考通道','预触发 P','公共选段','相对触发时间','ENBW','SNR','SINAD','THD','去偏基准','脉冲能量','谐波仅统计 2–5 次（计入失真 THD）'){
         Check ($report.Contains($word)) "报告缺少 $word"
     }
     return $report
@@ -215,7 +233,7 @@ function PulseAnalysis($record,$options){
     return $answer[0]
 }
 function BurstWindow($data,$fs){
-    return $engine.GetMethod('LocateBurst',$static).Invoke($null,@($data,[double]$fs))
+    return $engine.GetMethod('LocateBurst',$static,$null,[type[]]@([double[]],[double]),$null).Invoke($null,@($data,[double]$fs))
 }
 function MakeBurst([int]$fs,[bool]$ring,[double]$ringDecay=.15e-6,[double]$ringAmplitude=510){
     $wave=[double[]]::new([int]($fs*50e-6))
@@ -319,9 +337,20 @@ foreach($freq in 80000,800000){
 }
 $clean=MakeBurst 10000000 $false
 $clipped=[double[]]$clean.Clone()
-for($i=101;$i -lt 111;$i++){$clipped[$i]=500}
+for($i=101;$i -lt 111;$i++){$clipped[$i]=1000}
 $opt=NewInternal AnalysisOptions;$opt.Range='All'
 Check ((PulseAnalysis (PulseRecord $clipped 10000000) $opt).Stats.Clipped -and !(PulseAnalysis (PulseRecord $clean 10000000) $opt).Stats.Clipped) '削顶检测与正常对照'
+if($realSamples016){
+    Check ($realSamples016.Length -eq 1000) "真实样本点数 $($realSamples016.Length)"
+    $real=PulseRecord $realSamples016 10000000;$real.Range='未记录';'RigolDS4 Range=未记录';$h=[AnalysisFixture]::Hash($real.Samples[0])
+    $whole=PulseAnalysis $real $opt;$part=FitBurst $real;$fit=$part.Fit
+    $median=FitTiming $real.Samples[0] $part.First $part.Last 10000000 $part.Filtered
+    "012 Rigol median_ms=$median"
+    Check ($median -lt 15) "真实样本拟合中位数超限 $median ms"
+    Check ($fit.RSquared -ge .995 -and $fit.DecayTimeSec -le 6.7e-6) '012 真实拟合精度'
+    "RigolDS4 full ClippedRun=$($whole.Stats.ClippedRun), fit-window ClippedRun=$($part.Stats.ClippedRun); window=$($part.First)..$($part.Last); fd=$($fit.FdHz) Hz; tau=$($fit.DecayTimeSec*1e6) us; R2=$($fit.RSquared); RMSE=$($fit.RmseMv) mV; SHA256=$h"
+    Check ($whole.Stats.Clipped -and $fit.FdHz -ge 255000 -and $fit.FdHz -le 260000 -and $fit.DecayTimeSec -ge 5.5e-6 -and $fit.DecayTimeSec -le 6.8e-6 -and $fit.RSquared -gt .99 -and $h -eq [AnalysisFixture]::Hash($real.Samples[0])) '真实波形交叉核验'
+}
 # A resolved 10 MHz interference component in a short, drifting pulse must still be
 # classified after excluding DC-window leakage. Keep this separate from the clipped UI fixture.
 $resolved=[double[]]::new(625)
@@ -412,6 +441,11 @@ foreach($win in 'Rectangular','BlackmanHarris','Hann'){
     $start=$heat.FrameCenters[$frame]-[int]($n/2)
     $ref013=$engine.GetMethod('ComputeSpectrum',$static).Invoke($null,@($specInput,[int]$start,$n,[double]$fs,$opt,[Threading.CancellationToken]::None,$n,$fft,$true))
     foreach($bin in 0,1,51,128){Check ([Math]::Abs($heat.Db[$frame*$heat.Bins+$bin]-$ref013.Db[$bin]) -lt 1e-8) "STFT 标定 $win bin=$bin"}
+}
+if($real){
+    $realHeat=(PulseAnalysis $real $opt).Spectrogram
+    Check ($realHeat -and $realHeat.Frames -ge 8 -and $realHeat.PeakHz -gt 0 -and [AnalysisFixture]::Hash($real.Samples[0]) -eq $h) '真实 STFT 或原始样本 SHA-256'
+    "013 Rigol frames=$($realHeat.Frames) bins=$($realHeat.Bins) window=$($realHeat.WindowLength) df=$($realHeat.Df) peakHz=$($realHeat.PeakHz) peakSample=$($realHeat.PeakSample) db=$($realHeat.PeakDb) sha256=$h"
 }
 "013 switching firstPeak_Hz=$early lateMedian_Hz=$late earlyFrames=$($earlyPeaks.Count) lateFrames=$($latePeaks.Count) lateMin_Hz=$(($latePeaks|Measure-Object -Minimum).Minimum) lateMax_Hz=$(($latePeaks|Measure-Object -Maximum).Maximum) df=$($spec013.Df) SHA256=$switchHash"
 $half=[double[]]::new(1101)
@@ -691,9 +725,16 @@ try{
     $offPath=Join-Path $temp 'spectrum-off.csv';Call $view WriteExport @('叠加频谱',[string]$offPath)
     Check ((Get-Content $offPath -Encoding UTF8 -TotalCount 1) -cmatch ',Floor_dBmV,Class$') '关闭前段底噪时旧表头发生变化'
     Click preNoiseCompare;Ready;Call $time SetCursor @(16001);Call $spec SetCursor @(348)
+    $sizeBox=$view.Controls.Find('stftSize',$true)[0]
+    Check (!$sizeBox.Enabled -and $sizeBox.Text -ceq '自动') 'STFT selector default'
     Click spectrogramMode;Ready
+    Check ($sizeBox.Enabled) 'STFT selector disabled in heat mode'
+    $sizeBox.SelectedItem='4096';Ready
+    Check ((Field $spec Main).Spectrogram.WindowLength -eq 4096) 'STFT selection did not recompute'
+    $sizeBox.SelectedIndex=0;Ready
     Check (!$preButton.Enabled -and $preButton.Checked -and !(Field $spec Main).PreNoise) '时频期间应暂停参考谱并保留偏好'
     Click spectrogramMode;Ready
+    Check (!$sizeBox.Enabled) 'STFT selector active in curve mode'
     Check ($preButton.Enabled -and $preButton.Checked -and (Field $spec Main).PreNoise) '切回曲线时应恢复可用的前段参考谱'
     $apply=$view.Controls.Find('applyBandPass',$true)[0]
     Check (!$apply.Enabled) '未选频带时带通按钮应禁用'
@@ -1192,5 +1233,33 @@ try{
     Click openAnalysis;$view=Field $form analysis;Ready
     Check (!(Field (Field $view TimePlot) ShowTimeAxis) -and !(Field (Field $view SpectrumPlot) ShowTimeAxis)) '会话复位应恢复采样点'
     "PASS 013 STFT DPI=$($form.DeviceDpi) dataRows=$($lines.Length-1) timeColumns=$($heading.Length-1) allCellsExact=True overwriteRefused=True"
+    Click backFromAnalysis
+    $rng=[Random]::new(160);$noise=[double[]]::new(2048)
+    for($i=0;$i -lt $noise.Length;$i++){$noise[$i]=$rng.NextDouble()}
+    $noiseHash=[AnalysisFixture]::Hash($noise)
+    $weak=PulseRecord $noise 10000000;$weak.PreTriggerPoints=2024
+    $path=Join-Path $temp 'noise016.csv'
+    Check ($writer.Invoke($null,[object[]]@($weak,[string]$path,$null))) '016 噪声夹具'
+    $job=Call $form LoadCsvFiles @(,[string[]]@($path));PumpUntil {$job.IsCompleted};$job.GetAwaiter().GetResult()
+    Click openAnalysis;$view=Field $form analysis;Ready
+    (Field $view range).SelectedIndex=2;Ready
+    Click analysisTab2;Click enableDampedFit;Ready
+    $r=(Field $view Results)[0];$f=$r.Fit
+    $message=(Field $view fitSummary).Text
+    Check ($f -and !$f.IsReliable -and $message -match '拟合不可用.*RMSE' -and $message -notmatch 'fd|τ|ζ' -and (Field $view showDampedFit).Enabled) '低可信时域结果'
+    Click analysisTab1
+    Check ((Field $view compareText).Text -match '拟合不可用 · R²' -and (Field $view compareText).Text -notmatch '拟合 fd') '低可信跨通道结果'
+    $bundle=Call $view WriteAnalysisBundle @([string](Join-Path $outDir '016-low-quality'))
+    $cols=([IO.File]::ReadAllLines((Join-Path $bundle 'summary.csv'))[1]).Split(',')
+    Check ($cols.Length -eq 20 -and [math]::Abs([double]$cols[17]-$f.RSquared) -lt 1e-12) '低可信 R2 列'
+    foreach($j in 13,14,15,16,18,19){Check ($cols[$j] -ceq '') "低可信参数列 $j"}
+    $report=[IO.File]::ReadAllText((Join-Path $bundle 'report.txt'))
+    Check ($report -match '通道名[^\n]*\n[^\n]*拟合不可用（R² [^\n]*RMSE' -and $noiseHash -eq [AnalysisFixture]::Hash($r.Trace.Data)) '低可信报告或样本完整性'
+    Click analysisTab2
+    $origin=Field $view burstOrigin;$limit=Field $view burstMaxWindow
+    Check ($origin.SelectedIndex -eq 0 -and $limit.SelectedIndex -eq 0) '定位默认选项'
+    $origin.SelectedIndex=1;Click locateBurst
+    Check ((Field $view status).Text -match '不足 32 点') '触发点末端窄区间提示'
+    "PASS 016 UI/CSV/report $message; summary fields=20; empty=13,14,15,16,18,19; SHA256=$noiseHash"
 }finally{$form.Dispose()}
 

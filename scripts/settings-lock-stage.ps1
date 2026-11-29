@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $env:ARTCAPTURE_NO_PREFS = '1'
 Add-Type -AssemblyName System.Windows.Forms
-$asm = [Reflection.Assembly]::LoadFrom((Resolve-Path $Exe))
+$selfTest = (Resolve-Path (Join-Path (Split-Path -Parent $Exe) '../SelfTest/ArtCapture.exe')).Path
+$asm = [Reflection.Assembly]::LoadFile($selfTest)
 $private = [Reflection.BindingFlags]'NonPublic,Instance'
 function Field($subject,$name) { ,$subject.GetType().GetField($name,$private).GetValue($subject) }
 function Call($subject,$name,[object[]]$values) { $subject.GetType().GetMethod($name,$private).Invoke($subject,$values) }

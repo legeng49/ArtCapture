@@ -23,11 +23,13 @@ namespace ArtCapture
             {
                 return ReportArgumentError(request);
             }
+#if SELF_TEST
             if (!string.IsNullOrEmpty(request.SdkSelfTestPath))
             {
                 return SdkSelfTest.Run(request.SdkSelfTestPath);
             }
 
+#endif
             AppSession session = AppSession.Create(request);
             using (MainForm form = new MainForm(session))
             {

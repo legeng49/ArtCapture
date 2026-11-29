@@ -7,6 +7,8 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
@@ -141,6 +143,17 @@ namespace ArtCapture
 
         internal static void Extract(string dir, Version version, string dest)
         {
+            ExtractForStation(dir,version,dest,Path.GetDirectoryName(typeof(GitHubUpdater).Assembly.Location));
+        }
+
+        static void ExtractForStation(string dir,Version version,string dest,string installedDirectory)
+        {
+            ExtractPackage(dir,version,dest);
+            VerifyInstalledPolicy(Path.Combine(dest,Files[0]),installedDirectory);
+        }
+
+        static void ExtractPackage(string dir,Version version,string dest)
+        {
             var sums = File.ReadAllLines(Path.Combine(dir,"SHA256SUMS.txt"));
             var matches = sums.Select(s => Regex.Match(s, @"^([a-fA-F0-9]{64})[ \t]+\*?ArtCapture-Win10-x64\.zip[ \t]*$")).Where(m=>m.Success).ToArray();
             using (var stream = File.OpenRead(Path.Combine(dir,ZipName)))
@@ -180,6 +193,111 @@ namespace ArtCapture
                 throw new InvalidDataException("更新文件架构或版本不匹配。");
         }
 
+        // The installed config is authoritative at both checkpoints. A malformed
+        // policy must never silently downgrade verification to the default.
+        static void VerifyInstalledPolicy(string exe,string installedDirectory)
+        {
+            XmlDocument config;
+            try { config=LoadConfig(Path.Combine(installedDirectory,Files[1])); }
+            catch(FileNotFoundException) { return; }
+            bool require=false;
+            var pins=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(XmlElement entry in config.SelectNodes("/configuration/appSettings/add")){
+                string key=entry.GetAttribute("key"),value=entry.GetAttribute("value");
+                bool required=string.Equals(key,"Station.UpdateRequireSigned",StringComparison.OrdinalIgnoreCase);
+                if(!required && !string.Equals(key,"Station.UpdateSignerThumbprints",StringComparison.OrdinalIgnoreCase))continue;
+                if(!seen.Add(key))throw new InvalidDataException("重复的更新签名策略："+key);
+                if(required){
+                    if(!bool.TryParse(value.Trim(),out require))throw new InvalidDataException("更新签名策略应为 true 或 false。");
+                }else if(!string.IsNullOrWhiteSpace(value)){
+                    foreach(string part in value.Split(';',',')){
+                        string pin=Regex.Replace(part,@"\s","");
+                        if(!Regex.IsMatch(pin,@"\A(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\z"))
+                            throw new InvalidDataException("更新签名证书指纹格式不正确。");
+                        pins.Add(pin);
+                    }
+                }
+            }
+            if(require || pins.Count!=0)VerifySignature(exe,require,pins);
+        }
+
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+        struct TrustFile {
+            internal uint Size; internal string Path; internal IntPtr Handle,Subject;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct TrustData {
+            internal uint Size; internal IntPtr Policy,Sip;
+            internal uint UI,Revocation,Choice; internal IntPtr File;
+            internal uint Action; internal IntPtr State,Url; internal uint Flags,Context;
+            internal IntPtr SignatureSettings;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct ProviderCertificate {
+            internal uint Size;
+            internal IntPtr Certificate;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct ProviderSigner {
+            internal uint Size,TimeLow,TimeHigh,Count;
+            internal IntPtr Certificates; internal uint Type; internal IntPtr Info;
+            internal uint Error,CounterSigners; internal IntPtr Counters,ChainContext;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct ChainHeader { internal uint Size,Errors,Information; }
+
+        [DllImport("wintrust.dll",ExactSpelling=true)]
+        static extern int WinVerifyTrust(IntPtr window,ref Guid action,ref TrustData data);
+        [DllImport("wintrust.dll",ExactSpelling=true)]
+        static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+        [DllImport("wintrust.dll",ExactSpelling=true)]
+        static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider,uint signer,int countersigner,uint index);
+        [DllImport("wintrust.dll",ExactSpelling=true)]
+        static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer,uint index);
+
+        static void VerifySignature(string exe,bool require,HashSet<string> pins)
+        {
+            var action=new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+            var file=new TrustFile{Size=(uint)Marshal.SizeOf(typeof(TrustFile)),Path=exe};
+            IntPtr pointer=Marshal.AllocHGlobal((int)file.Size);
+            // WTD_UI_NONE, WTD_CHOICE_FILE, WTD_STATEACTION_VERIFY.
+            var trust=new TrustData{Size=(uint)Marshal.SizeOf(typeof(TrustData)),UI=2,Choice=1,File=pointer,Action=1};
+            Marshal.StructureToPtr(file,pointer,false);
+            try{
+                int status=WinVerifyTrust(new IntPtr(-1),ref action,ref trust);
+                const int UntrustedRoot=unchecked((int)0x800B0109);
+                if(status!=0 && (require || pins.Count==0 || status!=UntrustedRoot))
+                    throw new InvalidDataException("更新签名验证失败，Windows 状态 0x"+status.ToString("X8") +"。");
+                if(pins.Count==0)return;
+                // Pin the primary signer selected by this verification, never a
+                // timestamp counter-signer or an unrelated embedded certificate.
+                IntPtr provider=WTHelperProvDataFromStateData(trust.State);
+                IntPtr signer=provider==IntPtr.Zero?IntPtr.Zero:WTHelperGetProvSignerFromChain(provider,0,0,0);
+                IntPtr chain=signer==IntPtr.Zero?IntPtr.Zero:WTHelperGetProvCertFromChain(signer,0);
+                if(chain==IntPtr.Zero)throw new InvalidDataException("未取得已验证的签名证书。");
+                if(status==UntrustedRoot){
+                    var verified=(ProviderSigner)Marshal.PtrToStructure(signer,typeof(ProviderSigner));
+                    const uint RootNotTrusted=0x20;
+                    if(verified.ChainContext==IntPtr.Zero ||
+                        ((ChainHeader)Marshal.PtrToStructure(verified.ChainContext,typeof(ChainHeader))).Errors!=RootNotTrusted)
+                        throw new InvalidDataException("签名证书链除未受信根之外还存在验证错误。");
+                }
+                var leaf=(ProviderCertificate)Marshal.PtrToStructure(chain,typeof(ProviderCertificate));
+                using(var cert=new X509Certificate2(leaf.Certificate))
+                using(var sha=SHA256.Create()){
+                    string fingerprint=BitConverter.ToString(sha.ComputeHash(cert.RawData)).Replace("-","");
+                    if(!pins.Contains(cert.Thumbprint) && !pins.Contains(fingerprint))
+                        throw new InvalidDataException("更新发布者证书不在本机指纹名单内。");
+                }
+            }finally{
+                trust.Action=2; // WTD_STATEACTION_CLOSE also releases failed verification state.
+                WinVerifyTrust(new IntPtr(-1),ref action,ref trust);
+                Marshal.DestroyStructure(pointer,typeof(TrustFile));Marshal.FreeHGlobal(pointer);
+            }
+        }
+
         static XmlDocument LoadConfig(string path)
         {
             var doc = new XmlDocument { XmlResolver = null };
@@ -200,7 +318,7 @@ namespace ArtCapture
             Directory.CreateDirectory(work);
             try
             {
-                Extract(stage,version,work);
+                ExtractPackage(stage,version,work);
                 string config = Files[1], old = Path.Combine(target,config);
                 if (File.Exists(old))
                 {
@@ -217,6 +335,7 @@ namespace ArtCapture
                     }
                     next.Save(Path.Combine(work,config));
                 }
+                VerifyInstalledPolicy(Path.Combine(work,Files[0]),target);
                 foreach(string file in Files)
                 {
                     string from=Path.Combine(work,file), to=Path.Combine(target,file);

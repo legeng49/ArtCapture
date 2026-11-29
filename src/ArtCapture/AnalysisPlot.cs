@@ -50,6 +50,8 @@ namespace ArtCapture
         internal int CursorIndex=-1;
         internal event Action<int,int> SelectedRange;
         int first,last,pressX,startRange,originalFirst,originalLast;
+        internal int ViewFirst { get { return first; } }
+        internal int ViewLast { get { return last; } }
         bool dragging,locked,selectingBand;
         int bandEnd;
         internal int BandFirst=-1,BandLast=-1;

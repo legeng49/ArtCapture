@@ -61,6 +61,8 @@ namespace ArtCapture
         readonly Label[] metric=new Label[4], detail=new Label[4];
         readonly Label status=new Label(),interval=new Label();
         internal readonly AnalysisPlot SpectrumPlot=new AnalysisPlot(true),TimePlot=new AnalysisPlot(false);
+        readonly ThemedComboBox burstOrigin=new ThemedComboBox(), burstMaxWindow=new ThemedComboBox();
+        readonly ThemedComboBox stftSize=new ThemedComboBox();
         readonly ThemedComboBox range=new ThemedComboBox(),window=new ThemedComboBox(),filter=new ThemedComboBox(),segment=new ThemedComboBox();
         readonly ThemedNumericUpDown firstBox=new ThemedNumericUpDown(),lastBox=new ThemedNumericUpDown(),
             threshold=new ThemedNumericUpDown(),minHz=new ThemedNumericUpDown(),maxHz=new ThemedNumericUpDown(),
@@ -147,7 +149,7 @@ namespace ArtCapture
             Toggle(spectools,"noiseFloor","底噪线",preferences.Floor,v=>{preferences.Floor=SpectrumPlot.Floor=v;SpectrumPlot.Invalidate();});
             preNoiseCompare=Toggle(spectools,"preNoiseCompare","前段底噪谱",preferences.PreNoise && primary.Record.PreTriggerPoints>=64,v=>{preferences.PreNoise=SpectrumPlot.PreNoiseVisible=v;SpectrumPlot.Invalidate();Recalculate();});
             Toggle(spectools,"spectrogramMode","时频图",false,on=>{
-                SpectrumPlot.SpectrogramMode=on;
+                SpectrumPlot.SpectrogramMode=on;stftSize.Enabled=on;
                 shortcuts.Text=on?"左键框选放大/锁点 · 滚轮缩时 · Shift+滚轮缩频 · 右键解锁 · 双击复位":CurveShortcuts;Arrange();
                 foreach(string key in new[]{"linearAmplitude","logFrequency","noiseFloor"})spectools.Controls[key].Enabled=!on;
                 SpectrumPlot.SetCursor(-1);SpectrumPlot.Invalidate();Recalculate();
@@ -165,7 +167,11 @@ namespace ArtCapture
             showFitResidual=Toggle(timetools,"showFitResidual","拟合残差",false,v=>{TimePlot.ShowFitResidual=v;TimePlot.RefreshCurves();});
             showDampedFit.Enabled=showFitResidual.Enabled=false;
             timetools.Controls.Add(Button("locateBurst","定位放电段",delegate{
-                var bounds=SignalAnalysis.LocateBurst(Primary.Data,Primary.Record.SampleRateHertz);
+                int start=burstOrigin.SelectedIndex==2?TimePlot.ViewFirst:burstOrigin.SelectedIndex==1?Primary.Record.PreTriggerPoints:0;
+                int end=burstOrigin.SelectedIndex==2?TimePlot.ViewLast:Primary.Data.Length-1;
+                if(end-start+1<32){status.Text="定位区间不足 32 点，请扩大视野或更改定位起点。";return;}
+                double[] limits={200e-6,.001,.005,.020,0};
+                var bounds=SignalAnalysis.LocateBurst(Primary.Data,Primary.Record.SampleRateHertz,start,end,limits[burstMaxWindow.SelectedIndex]);
                 if(bounds==null){status.Text="未找到有足够样点的放电起跳。";return;}
                 SelectRange(bounds[0],bounds[1]);
             }));
@@ -230,6 +236,9 @@ namespace ArtCapture
             Number(dummy,minHz,"searchLow",0,50000000,0,78);add("主频下限 Hz",minHz);
             Number(dummy,maxHz,"searchHigh",0,50000000,0,78);add("上限 Hz (0=全带)",maxHz);
             Combo(dummy,segment,"welchSize",78,"1024","2048","4096","8192","16384","32768","65536");segment.SelectedIndex=2;add("Welch 点数",segment);
+            Combo(dummy,stftSize,"stftSize",76,"自动","256","512","1024","2048","4096","8192","16384");
+            add("时频窗长",stftSize);stftSize.Enabled=SpectrumPlot.SpectrogramMode;
+            stftSize.SelectedIndexChanged+=delegate{Recalculate();};
             Toggle(settings,"analysisDetrend","去趋势",false,v=>{detrend=v;Recalculate();});
             Combo(dummy,filter,"analysisFilter",74,"关闭","低通","高通","带通","陷波");add("预览滤波",filter);
             Number(dummy,cut1,"cutLow",1,50000000,10000,76);var lowLabel=add("截止 Hz",cut1);
@@ -292,7 +301,13 @@ namespace ArtCapture
                 Recalculate();
             });
             copyFit=Button("copyDampedFit","复制拟合",delegate{if(Main!=null && Main.Fit!=null)Clipboard.SetText(fitSummary.Text);});
-            actions.Controls.Add(copyFit);fitPanel.Controls.AddRange(new Control[]{actions,fitSummary,clipNotice});pages[2].Controls.Add(fitPanel);stats.BringToFront();
+            var location=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=Padding.Empty};
+            var originLabel=new FieldLabel{Text="定位起点",AutoSize=true,Font=UiTheme.Hint,Margin=new Padding(0,Px(5),0,0)};
+            var limitLabel=new FieldLabel{Text="定位上限",AutoSize=true,Font=UiTheme.Hint,Margin=new Padding(Px(4),Px(5),0,0)};
+            location.Controls.Add(originLabel);Combo(location,burstOrigin,"burstOrigin",76,"全段","触发点","当前视野");
+            location.Controls.Add(limitLabel);Combo(location,burstMaxWindow,"burstMaxWindow",72,"200 µs","1 ms","5 ms","20 ms","不限");
+            UiTheme.BindField(burstOrigin,originLabel);UiTheme.BindField(burstMaxWindow,limitLabel);
+            actions.Controls.Add(copyFit);fitPanel.Controls.AddRange(new Control[]{actions,location,fitSummary,clipNotice});pages[2].Controls.Add(fitPanel);stats.BringToFront();
             fitPanel.SizeChanged+=delegate{int w=Math.Max(Px(140),fitPanel.ClientSize.Width-Px(18));clipNotice.MaximumSize=fitSummary.MaximumSize=new Size(w,0);};
             foreach(var box in new[]{threshold,minHz,maxHz,cut1,cut2,q,topK})box.ValueChanged+=delegate{if(box==topK)notch=0;Recalculate();};
             Action updateFilterFields=delegate{
@@ -317,7 +332,8 @@ namespace ArtCapture
                 +"\nΔN "+F(row.Lag)+" 点 · Δt "+T(row.Lag/row.Trace.Record.SampleRateHertz)+" · r "+F(row.Correlation)
                 +"\nΔφ "+F(row.Phase)+"° · 幅比 "+F(row.Ratio)+" 倍 / "+(row.Ratio>0?F(SignalAnalysis.Db(row.Ratio)):"—")+" dB";
             var fit=row.Fit;
-            if(fit!=null)compareText.Text+="\n拟合 fd "+Hz(fit.FdHz)+" · τ "+T(fit.DecayTimeSec)+" · ζ "+F(fit.DampingRatio)
+            if(fit!=null && !fit.IsReliable)compareText.Text+="\n拟合不可用 · R² "+F(fit.RSquared);
+            else if(fit!=null)compareText.Text+="\n拟合 fd "+Hz(fit.FdHz)+" · τ "+T(fit.DecayTimeSec)+" · ζ "+F(fit.DampingRatio)
                 +" · R² "+F(fit.RSquared)+" · 首负/正峰 "+F(fit.NegativePeak)+"/"+F(fit.PositivePeak)+" mV";
             FitCompareDetail();
         }
@@ -506,7 +522,7 @@ namespace ArtCapture
             int a=IndexOf(firstBox.Value)+shift,b=IndexOf(lastBox.Value)+shift;Primary=t;notch=0;UpdateRangeInputs();
             if(range.SelectedIndex==4)SelectRange(a,b);else Recalculate();}
         AnalysisOptions Options(){return new AnalysisOptions{Range=(AnalysisRange)range.SelectedIndex,Window=(AnalysisWindow)window.SelectedIndex,
-            EnableDampedFit=enableDampedFit.Checked,EnableSpectrogram=SpectrumPlot.SpectrogramMode,PreNoiseCompare=!SpectrumPlot.SpectrogramMode && preNoiseCompare.Checked,Welch=welch,RemoveMean=removeMean,Detrend=detrend,Segment=int.Parse(segment.Text),First=IndexOf(firstBox.Value),Last=IndexOf(lastBox.Value),
+            EnableDampedFit=enableDampedFit.Checked,EnableSpectrogram=SpectrumPlot.SpectrogramMode,SpectrogramWindow=stftSize.SelectedIndex<=0?0:int.Parse(stftSize.Text),PreNoiseCompare=!SpectrumPlot.SpectrogramMode && preNoiseCompare.Checked,Welch=welch,RemoveMean=removeMean,Detrend=detrend,Segment=int.Parse(segment.Text),First=IndexOf(firstBox.Value),Last=IndexOf(lastBox.Value),
             LowHz=(double)minHz.Value,HighHz=(double)maxHz.Value,Threshold=(double)threshold.Value,Filter=(AnalysisFilter)filter.SelectedIndex,
             Cut1=(double)cut1.Value,Cut2=(double)cut2.Value,Q=(double)q.Value,NotchCount=(int)topK.Value,NotchHz=notch};}
         internal async void Recalculate(){
@@ -562,7 +578,7 @@ namespace ArtCapture
             showDampedFit.Enabled=showFitResidual.Enabled=copyFit.Enabled=fit!=null;
             if(fit==null){TimePlot.ShowFit=showDampedFit.Checked=TimePlot.ShowFitResidual=showFitResidual.Checked=false;}
             fitSummary.Text=fit==null?(enableDampedFit.Checked?"所选区间无法拟合。":""):
-                "fd "+Hz(fit.FdHz)+" · f0 "+Hz(fit.F0Hz)+" · T "+T(fit.PeriodSec)
+                !fit.IsReliable?UnreliableFit(fit):"fd "+Hz(fit.FdHz)+" · f0 "+Hz(fit.F0Hz)+" · T "+T(fit.PeriodSec)
                 +"\nα "+F(fit.AlphaPerSec*1e-6)+" µs⁻¹ · τ "+T(fit.DecayTimeSec)+" · ζ "+F(fit.DampingRatio)
                 +"\nR² "+F(fit.RSquared)+" · RMSE "+F(fit.RmseMv)+" mV"
                 +"\n首负峰 "+F(fit.NegativePeak)+" mV @ "+T(fit.NegativeTime)
@@ -616,6 +632,7 @@ namespace ArtCapture
             }
             base.Dispose(disposing);
         }
+        static string UnreliableFit(DampedFitResult f){return "拟合不可用（R² "+F(f.RSquared)+" < 0.90 · RMSE "+F(f.RmseMv)+" mV）";}
         void Copy(){if(Main!=null)Clipboard.SetText(Summary("\t"));}
         string Summary(string separator){
             var sb=new StringBuilder("通道,主频_Hz,主噪声_Hz,SNR_dB,SINAD_dB,THD_pct,Vpp_mV,RMS_mV,延迟_点,延迟_s,相关系数,相位_deg,幅比".Replace(",",separator));
@@ -625,6 +642,7 @@ namespace ArtCapture
                 if(fits){
                     var f=r.Fit;
                     if(f==null)for(int i=0;i<7;i++)sb.Append(separator);
+                    else if(!f.IsReliable)sb.Append(string.Join(separator,new[]{"","","","","",Csv(f.RSquared),"",""}));
                     else foreach(double value in new[]{f.FdHz,f.F0Hz,f.DecayTimeSec,f.DampingRatio,f.RSquared,f.NegativePeak,f.PositivePeak})
                         sb.Append(separator+Csv(value));
                 }
@@ -661,8 +679,7 @@ namespace ArtCapture
             var now=DateTime.Now;
             var parent=Directory.CreateDirectory(parentDirectory).FullName;
             var basePath=Path.Combine(parent,"Analysis_"+safeName+"_"+now.ToString("yyyyMMdd_HHmmss",CultureInfo.InvariantCulture));
-            var staging=Directory.CreateDirectory(Path.Combine(parent,".artcapture-"+Guid.NewGuid().ToString("N"))).FullName;
-            try{
+            return PublishBundle(basePath,1000,staging=>{
                 var files=new List<string>();
                 Action<string,string> write=(kind,name)=>{
                     WriteExport(kind,Path.Combine(staging,name));
@@ -679,12 +696,23 @@ namespace ArtCapture
                 using(var writer=new StreamWriter(fs,new UTF8Encoding(true)))
                     WriteBundleReport(writer,now,files);
 
+            });
+        }
+
+        internal static string PublishBundle(string basePath,int maxAttempts,Action<string> writeFiles){
+            string staging=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(basePath),".artcapture-"+Guid.NewGuid().ToString("N"))).FullName;
+            try{
+                writeFiles(staging);
                 // Publish only a complete bundle. A concurrent export may claim the same second.
-                for(int n=1;;n++){
+                for(int n=1;n<=maxAttempts;n++){
                     string target=n==1?basePath:basePath+"_"+n.ToString(CultureInfo.InvariantCulture);
                     try{Directory.Move(staging,target);return target;}
-                    catch(IOException){if(!Directory.Exists(target) && !File.Exists(target))throw;}
+                    catch(IOException ex){
+                        int code=ex.HResult & 0xffff;
+                        if((code!=183 && code!=80) || (!Directory.Exists(target) && !File.Exists(target)))throw;
+                    }
                 }
+                throw new IOException("分析包目录连续 "+maxAttempts+" 次重名，请更换父目录或稍后重试。");
             }finally{
                 if(Directory.Exists(staging))Directory.Delete(staging,true);
             }
@@ -712,6 +740,7 @@ namespace ArtCapture
                 case AnalysisFilter.BandPass: settings+="    截止 "+Hz(o.Cut1)+" 至 "+Hz(o.Cut2);break;
                 case AnalysisFilter.Notch: settings+="    Q "+F(o.Q)+"    "+(o.NotchHz>0?"指定 "+Hz(o.NotchHz):"自动 Top "+o.NotchCount);break;
             }
+            w.WriteLine("指标口径  谐波仅统计 2–5 次（计入失真 THD），其余非主频窄带峰与宽带能量均计入总噪声/底噪。");
             w.WriteLine("预览滤波  "+settings);
             w.WriteLine("前段底噪谱 "+(r.PreNoise!=null && preNoiseCompare.Checked?"开":"关")+"    时频图 "+(SpectrumPlot.SpectrogramMode?"开":"关")+"    时域多路叠加 "+(TimePlot.OverlayChannels?"开":"关"));
             w.WriteLine("\n【核心指标】");
@@ -740,6 +769,7 @@ namespace ArtCapture
                 foreach(var a in Results){
                     var f=a.Fit;
                     if(f==null){w.WriteLine(a.Trace.Name+" | 无有效拟合");continue;}
+                    if(!f.IsReliable){w.WriteLine(a.Trace.Name+" | "+UnreliableFit(f));continue;}
                     w.WriteLine(a.Trace.Name+" | "+Hz(f.FdHz)+" | "+Hz(f.F0Hz)+" | "+T(f.DecayTimeSec)+" | "+F(f.DampingRatio)+" | "+F(f.RSquared)+" | "+F(f.RmseMv)+" | "+F(f.NegativePeak)+" | "+F(f.PositivePeak));
                 }
             }

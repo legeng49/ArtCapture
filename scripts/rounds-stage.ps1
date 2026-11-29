@@ -1,10 +1,16 @@
 ﻿Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
-Add-Type @"
+Add-Type -AssemblyName UIAutomationProvider,Accessibility
+$roundReferences = @('Accessibility', [System.Windows.Automation.Provider.IToggleProvider].Assembly.Location,
+    [System.Windows.Automation.Provider.IRawElementProviderSimple].Assembly.Location)
+Add-Type -ReferencedAssemblies $roundReferences -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using Accessibility;
+using System.Windows.Automation;
+using System.Windows.Automation.Provider;
 public static class RoundUi {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);
@@ -59,6 +65,35 @@ public static class RoundUi {
       return true;
     },IntPtr.Zero);
     return match;
+  }
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  public static IntPtr[] VisibleChildrenNamed(IntPtr root, string text) {
+    matches.Clear();
+    wantedText = text;
+    EnumChildWindows(root, FindButton, IntPtr.Zero);
+    return matches.FindAll(IsWindowVisible).ToArray();
+  }
+  [DllImport("oleacc.dll")]
+  static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, out IAccessible accessible);
+  [DllImport("uiautomationcore.dll")]
+  static extern int UiaProviderFromIAccessible(IAccessible accessible, int child, uint flags, out IRawElementProviderSimple provider);
+  // Some UIA clients see the generic HWND Pane. Bridge its actual MSAA client object to UIA.
+  public static bool TrySetBridgedCheckBox(IntPtr hwnd, string name, bool enabled) {
+    IAccessible accessible;
+    Guid iid = typeof(IAccessible).GUID;
+    const uint ObjIdClient = unchecked((uint)-4);
+    if (AccessibleObjectFromWindow(hwnd, ObjIdClient, ref iid, out accessible) != 0 || accessible == null) return false;
+    IRawElementProviderSimple raw;
+    if (UiaProviderFromIAccessible(accessible, 0, 0, out raw) != 0 || raw == null) return false;
+    if (!Object.Equals(raw.GetPropertyValue(AutomationElementIdentifiers.NameProperty.Id), name) ||
+        !Object.Equals(raw.GetPropertyValue(AutomationElementIdentifiers.ControlTypeProperty.Id), ControlType.CheckBox.Id) ||
+        !Object.Equals(raw.GetPropertyValue(AutomationElementIdentifiers.IsEnabledProperty.Id), true)) return false;
+    var toggle = raw.GetPatternProvider(TogglePatternIdentifiers.Pattern.Id) as IToggleProvider;
+    if (toggle == null) return false;
+    var wanted = enabled ? ToggleState.On : ToggleState.Off;
+    if (toggle.ToggleState != wanted) toggle.Toggle();
+    if (toggle.ToggleState != wanted) throw new InvalidOperationException(name + " failed to reach " + wanted);
+    return true;
   }
   public static bool ClickText(IntPtr root, string text) {
     matches.Clear();
@@ -204,29 +239,59 @@ function Stop-Art($run) {
     if ($run -and $run.Proc -and -not $run.Proc.HasExited) { Stop-Process -Id $run.Proc.Id -Force }
 }
 
-function Set-Channels($win) {
-    $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-        if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.CheckBox') { continue }
-        if ($el.Current.Name -ne 'CH2') { continue }
-        $toggle = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
-        return
-    }
-    Fail 'CH2 checkbox not found'
-}
-
-function Set-ChannelOff($win, [string]$name) {
-    if ([RoundUi]::ClickText([IntPtr]$win.Current.NativeWindowHandle,'展开设置')) { Start-Sleep -Milliseconds 180 }
-    $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-        if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.CheckBox') { continue }
-        if ($el.Current.Name -ne $name) { continue }
-        $toggle = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
-        return
-    }
-    Fail "$name checkbox not found"
+# The main HWND can be visible before UI Automation exposes its settings children.
+function Set-RoundChannel($win, [int]$channel, [bool]$enabled) {
+    $handle = [IntPtr]$win.Current.NativeWindowHandle
+    $id = "channel$channel"
+    $name = "CH$channel"
+    $wanted = if ($enabled) { [System.Windows.Automation.ToggleState]::On } else { [System.Windows.Automation.ToggleState]::Off }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $toggled = $false
+    $toggle = $null
+    $last = 'settings checkbox missing'
+    do {
+        try {
+            if ($null -eq $toggle) {
+                $last = 'settings checkbox missing'
+                foreach ($child in [RoundUi]::VisibleChildrenNamed($handle, $name)) {
+                    $box = [System.Windows.Automation.AutomationElement]::FromHandle($child)
+                    if ($box.Current.AutomationId -ne $id) {
+                        if ($box.Current.Name -eq $name -and $box.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane) {
+                            $last = 'generic HWND Pane'
+                            if ([RoundUi]::TrySetBridgedCheckBox($child, $name, $enabled)) {
+                                Write-Output "$id UIA bridge confirmed $wanted"
+                                return
+                            }
+                        }
+                        continue
+                    }
+                    if ($box.Current.Name -ne $name -or $box.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox) {
+                        $last = "name=$($box.Current.Name) type=$($box.Current.ControlType.ProgrammaticName)"
+                    } elseif (!$box.Current.IsEnabled) {
+                        $last = 'settings checkbox disabled'
+                    } elseif (!$box.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                        $last = 'TogglePattern unavailable'
+                    }
+                    break
+                }
+            }
+            if ($null -ne $toggle) {
+                $last = $toggle.Current.ToggleState
+                if ($last -eq $wanted) { return }
+                if (!$toggled) {
+                    $toggle.Toggle()
+                    $toggled = $true
+                    # Allow the UI to acknowledge the one toggle even if discovery took most of the timeout.
+                    $timer.Restart()
+                }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $toggle = $null
+            $last = 'UI Automation element no longer available'
+        }
+        Start-Sleep -Milliseconds 80
+    } while ($timer.Elapsed.TotalSeconds -lt 10)
+    Fail "Timed out waiting for $id ($name) on HWND $handle, expected=$wanted last=$last toggleSent=$toggled"
 }
 
 function Set-Points($proc, $win, [string]$fromN, [string]$fromP, [int]$n, [int]$p) {
@@ -540,20 +605,22 @@ foreach ($count in @(4, 5)) {
 }
 
 Write-Output 'ROUND history keeps channels N and P'
-$run = Start-Art 'history' @('--simulate', '--cards', '4', '--sim-step-ms', '60', '--initial-n', '10', '--initial-p', '3')
-try {
-    Set-Channels $run.Win
-    Select-Combo $run.Win 0 1
-    Click-Exact $run.Proc $run.Win '开始采集'
-    $history = Wait-Line $run.Win '历史明细：' 'N10' 10 'history captured'
-    Set-ChannelOff $run.Win 'CH2'
-    Start-Sleep -Milliseconds 300
-    $history = Get-Line $run.Win '历史明细：'
-    foreach ($part in @('设备SIM-8586-1', '轮1', 'CH0+CH2', 'N10', 'P3', '单位mV', '每通道10点', '首点250', '触发后20')) {
-        if ($history.IndexOf($part, [StringComparison]::Ordinal) -lt 0) { Fail "history lost [$part] in $history" }
-    }
-    Write-Output "history=$history"
-} finally { Stop-Art $run }
+foreach ($count in 4, 5) {
+    $run = Start-Art "history-$count" @('--simulate', '--cards', "$count", '--sim-step-ms', '60', '--initial-n', '10', '--initial-p', '3')
+    try {
+        Set-RoundChannel $run.Win 2 $true
+        Select-Combo $run.Win 0 1
+        Click-Exact $run.Proc $run.Win '开始采集'
+        $history = Wait-Line $run.Win '历史明细：' 'N10' 10 "history captured ($count cards)"
+        [void][RoundUi]::ClickText([IntPtr]$run.Win.Current.NativeWindowHandle, '展开设置')
+        Set-RoundChannel $run.Win 2 $false
+        $history = Get-Line $run.Win '历史明细：'
+        foreach ($part in @('设备SIM-8586-1', '轮1', 'CH0+CH2', 'N10', 'P3', '单位mV', '每通道10点', '首点250', '触发后20')) {
+            if ($history.IndexOf($part, [StringComparison]::Ordinal) -lt 0) { Fail "history lost [$part] in $history" }
+        }
+        Write-Output "history-$count CH2=On->Off $history"
+    } finally { Stop-Art $run }
+}
 
 $preview.Refresh()
 if ($preview.HasExited) { Fail 'manual preview window was closed by the regression' }
