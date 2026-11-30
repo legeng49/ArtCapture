@@ -50,7 +50,7 @@ namespace ArtCapture
         {
             using(var dialog=new Form { Text="ArtCapture 软件更新", Font=Font, StartPosition=FormStartPosition.CenterParent,
                 ClientSize=new Size(Px(560),Px(340)), MinimumSize=new Size(Px(490),Px(310)), MaximizeBox=false, MinimizeBox=false })
-            using(var body=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=4, Padding=new Padding(Px(12)) })
+            using(var body=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=5, Padding=new Padding(Px(12)) })
             {
                 var title=new Label { AutoSize=true, Text="正在检查更新…", Font=UiTheme.Heading };
                 var notes=new TextBox { Multiline=true, ReadOnly=true, Dock=DockStyle.Fill, ScrollBars=ScrollBars.Vertical };
@@ -65,7 +65,10 @@ namespace ArtCapture
                 dialog.CancelButton=later;
                 body.RowStyles.Add(new RowStyle(SizeType.AutoSize)); body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
                 body.RowStyles.Add(new RowStyle(SizeType.AutoSize));body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                body.Controls.Add(title);body.Controls.Add(notes);body.Controls.Add(automatic);body.Controls.Add(actions);
+                body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                var preserve = new Label { AutoSize = true, MaximumSize = new Size(Px(430), 0),
+                    Text = "更新时将自动保留本机已保存的采集参数、板卡顺序、参数方案、槽位登记、自动保存设置与界面偏好。" };
+                body.Controls.Add(title);body.Controls.Add(notes);body.Controls.Add(automatic);body.Controls.Add(preserve);body.Controls.Add(actions);
                 dialog.Controls.Add(body); UiTheme.Apply(dialog);
                 bool installing=false;
                 dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){ if(installing) e.Cancel=true; };
@@ -96,6 +99,7 @@ namespace ArtCapture
                         string app=Application.ExecutablePath;
                         string target=Path.GetDirectoryName(app);
                         using(var test=new FileStream(Path.Combine(target,".write-"+Guid.NewGuid().ToString("N")),FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose)) {}
+                        SaveLastPresetNow();
                         string worker=Path.Combine(stage,"ArtCapture.exe");
                         File.Copy(app,worker);
                         using(var current=Process.GetCurrentProcess())

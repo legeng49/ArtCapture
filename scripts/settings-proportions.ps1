@@ -51,9 +51,14 @@ try {
         Check ($edit.Bottom -le $edit.Parent.ClientSize.Height) "字段底边裁切 $($edit.Name)"
     }
     $buttons=@(Field $form presetButton; Field $form linkCardEdits; Field $form syncCards)
-    $buttons+=@( (Field $form commonPanel).Controls | Where-Object {$_.Text -eq '全选' -or $_.Text -eq '仅CH0'})
-    Check ($buttons.Count -eq 5) '找不到全部五个区块标题按钮'
+    $buttons+=@( (Field $form commonPanel).Controls | Where-Object {$_.Name -like 'channelMode*'})
+    Check ($buttons.Count -eq 6) '找不到全部六个区块标题按钮'
     foreach($button in $buttons){Check ($button.Height -eq (Px 24)) "区块按钮未使用 24 逻辑像素 $($button.Text)"}
+    $common=Field $form commonPanel
+    $plan=Field $form presetButton
+    $heading=$theme.GetField('Heading').GetValue($null)
+    $titleWidth=[Windows.Forms.TextRenderer]::MeasureText($common.Text,$heading).Width
+    Check ($plan.Left -ge (Px 10) + $titleWidth) '方案按钮遮挡公共设置标题'
     $rows=Field $form rows
     $row=$rows[1]
     function Luminance($color) {
@@ -108,6 +113,7 @@ try {
     # 316 logical pixels includes sidebar scrollbar and the card-flow insets.
     $width=(Px 316)-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth-2
     $null=$form.GetType().GetMethod('LayoutSettings',$flags).Invoke($form,@($width))
+    Check ($plan.Left -ge (Px 10) + $titleWidth) '316 侧栏方案按钮遮挡公共设置标题'
     $unit=Field $form sampleRateUnit
     $unit.SelectedItem='Hz'
     $right=(Rect $unit).Right

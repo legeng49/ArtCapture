@@ -15,6 +15,7 @@ namespace ArtCapture
         [DataMember] public int Channel;
         [DataMember] public decimal Threshold;
         [DataMember] public bool Participating;
+        [DataMember(EmitDefaultValue = false)] public int InvertedChannels;
     }
 
     [DataContract]
@@ -26,7 +27,7 @@ namespace ArtCapture
 
         public void Validate()
         {
-            if (Mode < 0 || Mode > 2 || Channels < 0 || Channels > 255 ||
+            if (Mode < 0 || Mode > 2 || !AcquisitionChannels.IsValidMask(Channels) ||
                 Hertz < RoundController.MinimumRateHz || Hertz > RoundController.MaximumRateHz ||
                 (Unit != "Hz" && Unit != "kHz" && Unit != "MHz") ||
                 Points < 1 || Points > 100000000 || PreTrigger < 0 || PreTrigger > 100000000 ||
@@ -35,7 +36,7 @@ namespace ArtCapture
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var card in Cards)
                 if (card == null || string.IsNullOrWhiteSpace(card.DeviceId) || !ids.Add(card.DeviceId) ||
-                    card.Channel < 0 || card.Channel > 7 || Math.Abs(card.Threshold) > 1000000m ||
+                    card.InvertedChannels < 0 || card.InvertedChannels > 255 || card.Channel < 0 || card.Channel > 7 || Math.Abs(card.Threshold) > 1000000m ||
                     (card.Source != "模拟边沿" && card.Source != "数字 PFI") ||
                     (card.Edge != "上升沿" && card.Edge != "下降沿"))
                     throw new InvalidDataException("方案中的采集卡设置无效。");
@@ -73,8 +74,16 @@ namespace ArtCapture
                 var doc = (Document)new DataContractJsonSerializer(typeof(Document)).ReadObject(input);
                 if (doc == null || doc.Presets == null || doc.Presets.Any(n => n == null || string.IsNullOrWhiteSpace(n.Name) || n.Settings == null))
                     throw new InvalidDataException("参数方案文件格式无效。");
+                foreach (var entry in doc.Presets) MigrateChannels(entry.Settings);
+                if (doc.Last != null) MigrateChannels(doc.Last);
                 return doc;
             }
+        }
+
+        static void MigrateChannels(AcquisitionPreset preset)
+        {
+            if (preset.Channels >= 0 && preset.Channels <= 255)
+                preset.Channels = AcquisitionChannels.NormalizeChannelMask(preset.Channels);
         }
 
         void Change(Action<Document> edit)

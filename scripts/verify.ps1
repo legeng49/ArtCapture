@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('shell', 'rounds', 'export', 'sdk', 'cursor', 'audit', 'package', 'layout')]
+    [ValidateSet('shell', 'rounds', 'export', 'sdk', 'cursor', 'audit', 'package', 'layout', 'regression')]
     [string]$Stage
 )
 
@@ -21,6 +21,35 @@ if ($Stage -eq 'package') {
 $Exe = Join-Path $Root 'build\x64\Release\ArtCapture.exe'
 if (-not (Test-Path -LiteralPath $Exe)) {
     Fail "x64 Release executable is missing. Run .\scripts\build.ps1 -Platform x64 first. Expected $Exe"
+}
+
+if ($Stage -eq 'regression') {
+    # Handle child exit codes explicitly even in PowerShell 7.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $checks = [ordered]@{
+        'analysis-stage.ps1' = @('-HeadlessOnly')
+        'updater-signature-stage.ps1' = @()
+        'preset-stage.ps1' = @()
+        'overlay-selection-stage.ps1' = @()
+        'dpi-font-stage.ps1' = @('-Dialogs')
+        'settings-proportions.ps1' = @()
+        'round019-stage.ps1' = @()
+        'round020-stage.ps1' = @()
+    }
+    foreach ($check in $checks.GetEnumerator()) {
+        $script = Join-Path $PSScriptRoot $check.Key
+        $options = $check.Value
+        Write-Output "REGRESSION START $($check.Key)"
+        & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $script -Exe $Exe @options
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+            Write-Output "REGRESSION FAIL $($check.Key) (exit $code)"
+            exit $code
+        }
+        Write-Output "REGRESSION PASS $($check.Key)"
+    }
+    Write-Output 'REGRESSION OK'
+    exit 0
 }
 
 if ($Stage -eq 'audit') {

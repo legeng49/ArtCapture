@@ -11,7 +11,7 @@ namespace ArtCapture
 {
     sealed partial class MainForm
     {
-        ModernButton autoSaveCsv, openCsv, openLogs, copyDetails;
+        ModernButton autoSaveCsv, openCsv, openLogs, copyDetails, exportDiagnostics;
         string autoSaveDirectory;
         bool sessionExportDirectoryChosen;
         int lastAutoSavedAttempt;
@@ -28,8 +28,10 @@ namespace ArtCapture
             {
                 string chosen = PickDirectory(this, autoSaveDirectory ?? lastExportDirectory, "选择自动保存 CSV 的目录");
                 if (!SetAutoSaveDirectory(chosen)) return;
+                SaveAutoSavePreferences();
                 actionNote.Text = "自动保存目录：" + autoSaveDirectory;
             });
+            RestoreAutoSavePreferences();
             autoSaveCsv.ContextMenuStrip = directoryMenu;
             autoSaveCsv.Disposed += delegate { directoryMenu.Dispose(); };
             UpdateAutoSaveTip();
@@ -37,7 +39,11 @@ namespace ArtCapture
             openCsv.Name = "openCsv";
             toolbarTips.SetToolTip(openCsv, "离线回看 1～5 张卡的波形 (Ctrl+O)");
             checkUpdate=Command("检查更新",ShowUpdateDialog); checkUpdate.Name="checkUpdate";
-            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv, checkUpdate });
+            editSettingsButton = Command("返回修改设置", EditSettingsFull);
+            editSettingsButton.Name = "editSettingsButton";
+            editSettingsButton.Role = ButtonRole.Primary;
+            editSettingsButton.Visible = false;
+            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv, checkUpdate, editSettingsButton });
         }
 
         void LayoutStatusButtons(int gap, int y)
@@ -47,7 +53,18 @@ namespace ArtCapture
             openCsv.SetBounds(autoSaveCsv.Left - Px(79), y, Px(76), Px(24));
             checkUpdate.SetBounds(openCsv.Left-Px(92),y,Px(89),Px(24));
             actionNote.AutoEllipsis = true;
-            actionNote.SetBounds(gap, y, Math.Max(1, checkUpdate.Left - 2 * gap), Px(24));
+            int statusRight = checkUpdate.Left;
+            if (editSettingsButton.Visible)
+            {
+                if (NeedsStackedToolbar(editSettingsButton.Parent.ClientSize.Width))
+                    editSettingsButton.SetBounds(Px(100), y - modeCombo.Height - Px(4), Px(112), modeCombo.Height);
+                else
+                {
+                    editSettingsButton.SetBounds(checkUpdate.Left - Px(116), y, Px(112), Px(24));
+                    statusRight = editSettingsButton.Left;
+                }
+            }
+            actionNote.SetBounds(gap, y, Math.Max(1, statusRight - 2 * gap), Px(24));
         }
 
         void ToggleAutoSave()
@@ -61,9 +78,36 @@ namespace ArtCapture
                 lastAutoSavedAttempt = rounds.CanEndWait ? rounds.TotalAcquisitions - 1 : rounds.TotalAcquisitions;
             }
             autoSaveCsv.Checked = !autoSaveCsv.Checked;
+            SaveAutoSavePreferences();
             UpdateAutoSaveTip();
             autoSaveCsv.Invalidate();
             actionNote.Text = autoSaveCsv.Checked ? "自动保存目录：" + autoSaveDirectory : "已关闭自动保存。";
+        }
+
+        void RestoreAutoSavePreferences()
+        {
+            if (!RememberAcquisition) return;
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
+                {
+                    if (key == null) return;
+                    string path = key.GetValue("AutoSaveDirectory") as string;
+                    if (!Directory.Exists(path)) return;
+                    autoSaveDirectory = path;
+                    autoSaveCsv.Checked = ReadOption(key, "AutoSaveEnabled", 0, 1) == 1;
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+        }
+
+        void SaveAutoSavePreferences()
+        {
+            if (!RememberAcquisition) return;
+            SavePreference("AutoSaveDirectory", autoSaveDirectory);
+            SavePreference("AutoSaveEnabled", autoSaveCsv.Checked ? 1 : 0);
         }
 
         void UpdateAutoSaveTip()
@@ -84,7 +128,7 @@ namespace ArtCapture
         {
             if (!autoSaveCsv.Checked || rounds.CanEndWait || !rounds.CanSave || rounds.TotalAcquisitions <= lastAutoSavedAttempt) return;
             lastAutoSavedAttempt = rounds.TotalAcquisitions;
-            ExportRecords(rounds.LastPublished(), autoSaveDirectory, "自动保存", lastAutoSavedAttempt);
+            ExportRecords(rounds.LastPublished(), ResolveDatedDirectory(autoSaveDirectory, DateTime.Now), "自动保存", lastAutoSavedAttempt);
         }
 
         void QuickSave()
@@ -110,28 +154,110 @@ namespace ArtCapture
                 catch (System.Runtime.InteropServices.ExternalException) { actionNote.Text = "剪贴板忙，请重试。"; }
             });
             copyDetails.Name = "copyDetails";
-            panel.Controls.AddRange(new Control[] { openLogs, copyDetails });
+            exportDiagnostics = Command("导出诊断包", delegate { ExportDiagnostics(); });
+            exportDiagnostics.Name = "exportDiagnostics";
+            toolbarTips.SetToolTip(exportDiagnostics, "将近期日志、配置和槽位证据保存为 ZIP，供现场排查。");
+            panel.Controls.AddRange(new Control[] { exportDiagnostics, openLogs, copyDetails });
         }
 
-        static string LogDirectory()
+        static string ProfileDirectory()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCapture");
+        }
+
+        static string[] LogDirectories()
         {
             return new[] { AcquisitionTrace.LastDirectory,
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AcquisitionLogs"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCapture", "AcquisitionLogs")
-            }.FirstOrDefault(Directory.Exists);
+                Path.Combine(ProfileDirectory(), "AcquisitionLogs") };
+        }
+
+        static string LogDirectory() { return LogDirectories().FirstOrDefault(Directory.Exists); }
+
+        async void ExportDiagnostics()
+        {
+            if (IsDisposed || Disposing || closingAfterCleanup || !exportDiagnostics.Enabled) return;
+            string path = Environment.GetEnvironmentVariable("ARTCAPTURE_DIAG_ZIP");
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                using (var picker = new SaveFileDialog
+                {
+                    Title = "导出诊断包", Filter = "ZIP 压缩包 (*.zip)|*.zip", DefaultExt = "zip",
+                    FileName = "ArtCapture-Diag-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip",
+                    InitialDirectory = Directory.Exists(lastExportDirectory) ? lastExportDirectory :
+                        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return;
+                    path = picker.FileName;
+                }
+            }
+
+            // Capture UI state before dispatching file IO to a worker.
+            var summary = new System.Text.StringBuilder();
+            summary.AppendLine("ArtCapture " + typeof(MainForm).Assembly.GetName().Version + " x64");
+            summary.AppendLine("Windows " + Environment.OSVersion.Version + "  " + DateTimeOffset.Now.ToString("o"));
+            summary.AppendLine("会话：" + (offlineRecords != null ? "离线 CSV" : session.Simulated ? "模拟" : "硬件")
+                + "  已执行采集=" + rounds.TotalAcquisitions + "  卡数=" + rows.Count);
+            foreach (CardRow row in rows)
+            {
+                CardInfo card = row.Source;
+                summary.AppendLine("卡" + card.Index + " 型号=" + card.Model + " 资源=" + card.ResourceName +
+                    " 设备=" + card.DeviceId + " 槽位=" + card.SlotLabel + " 反转掩码=" +
+                    DeviceInversions(card.DeviceId) + " 状态=" + row.StatusText);
+            }
+            foreach (Label label in detailsPanel.Controls.OfType<Label>()) summary.AppendLine(label.Text);
+            string report = summary.ToString();
+            string[] logDirectories = LogDirectories();
+            string appConfig = typeof(MainForm).Assembly.Location + ".config";
+            string profileDirectory = PreferencesEnabled ? ProfileDirectory() : null;
+            exportDiagnostics.Enabled = false;
+            activeExports++;
+            UpdateActionButtons();
+            actionNote.Text = "正在导出诊断包…";
+            try
+            {
+                await Task.Run(() => DiagnosticBundle.Write(path, report, logDirectories, appConfig, profileDirectory));
+                if (!IsDisposed && !Disposing && !closingAfterCleanup)
+                    actionNote.Text = "诊断包已导出：" + Path.GetFullPath(path);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing && !closingAfterCleanup)
+                    actionNote.Text = "导出诊断包失败：" + ex.Message;
+            }
+            finally
+            {
+                activeExports--;
+                if (!IsDisposed && !Disposing)
+                {
+                    exportDiagnostics.Enabled = true;
+                    if (!closingAfterCleanup) UpdateActionButtons();
+                    FinishDeferredClose();
+                }
+            }
         }
 
         int LayoutDetails(int pad, int width, int height)
         {
             var labels = detailsPanel.Controls.OfType<Label>().ToList();
             int line = Math.Max(Font.Height + 5, Px(24));
-            int dh = detailsOpen ? Math.Min(height, labels.Count * line + Px(10)) : 0;
+            int right = width - pad;
+            foreach (ModernButton button in new[] { copyDetails, openLogs, exportDiagnostics })
+            {
+                int buttonWidth = Rounded.TextWidth(button) + Px(16);
+                button.SetBounds(right - buttonWidth, Px(4), buttonWidth, line);
+                right = button.Left - Px(3);
+            }
+
+            bool separate = right - pad < Px(168);
+            int labelTop = Px(6) + (separate ? line : 0);
+            int dh = detailsOpen ? Math.Min(height, labelTop + labels.Count * line + Px(4)) : 0;
             detailsPanel.SetBounds(pad, height + pad - dh, width, dh);
-            copyDetails.SetBounds(width - pad - Px(83), Px(4), Px(83), line);
-            openLogs.SetBounds(copyDetails.Left - Px(118), Px(4), Px(115), line);
             if (detailsOpen) openLogs.Enabled = LogDirectory() != null;
             for (int i = 0; i < labels.Count; i++)
-                labels[i].SetBounds(pad, Px(6) + i * line, i == 0 ? openLogs.Left - 2 * pad : width - 2 * pad, line);
+                labels[i].SetBounds(pad, labelTop + i * line,
+                    Math.Max(1, i == 0 && !separate ? right - pad : width - 2 * pad), line);
             return dh;
         }
 
@@ -246,6 +372,7 @@ namespace ArtCapture
 
         void SwitchWaveRecords(List<StoredRecord> records)
         {
+            editingSettingsFull = false;
             referenceA = null; expanded = null;
             lastReadFrame = null; lastReadRecord = null;
             overlay.ReleaseRecords();

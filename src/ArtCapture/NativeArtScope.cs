@@ -270,29 +270,44 @@ namespace ArtCapture
                 Note("FetchVoltage", "code=" + code.ToString(CultureInfo.InvariantCulture));
                 return code;
             }
+            var trace = AcquisitionTrace.Current;
             if (info.ChannelCount != channelCount || info.ActualSamples != readLength)
             {
+                if (trace != null) trace.Line(string.Format(CultureInfo.InvariantCulture,
+                    "reject fetch mismatch expectedSamples={0} actualSamples={1} expectedChannels={2} actualChannels={3}",
+                    readLength, info.ActualSamples, channelCount, info.ChannelCount));
                 Note("FetchVoltage", "reject actual=" + info.ActualSamples.ToString(CultureInfo.InvariantCulture) + " channels=" + info.ChannelCount.ToString(CultureInfo.InvariantCulture));
                 return -1;
             }
             double[][] split = new double[channelCount][];
+            var summary = trace == null ? null : new StringBuilder("fetch summary");
             for (int c = 0; c < channelCount; c++)
             {
                 // A single enabled channel is already contiguous in the SDK buffer.
                 double[] column = channelCount == 1 && readLength == sampleCount ? buffer : new double[sampleCount];
+                double min = double.PositiveInfinity, max = double.NegativeInfinity;
                 for (int i = 0; i < sampleCount; i++)
                 {
                     // ART-SCOPE 软件说明 §5.1: each time sample contains all enabled channels.
                     double value = buffer[(first + i) * channelCount + c];
                     if (double.IsNaN(value) || double.IsInfinity(value))
                     {
+                        if (trace != null) trace.Line(string.Format(CultureInfo.InvariantCulture,
+                            "reject fetch non-finite voltage ch{0} sample={1} bufferSample={2}", c, i, first + i));
                         Note("FetchVoltage", "non-finite voltage");
                         return -1;
+                    }
+                    if (summary != null)
+                    {
+                        if (value < min) min = value;
+                        if (value > max) max = value;
                     }
                     if (column != buffer) column[i] = value;
                 }
                 split[c] = column;
+                if (summary != null) summary.AppendFormat(CultureInfo.InvariantCulture, " ch{0}=[{1:R}..{2:R}]", c, min, max);
             }
+            if (summary != null) trace.Line(summary.Append(" mV").ToString());
             actualSamples = sampleCount;
             millivolts = split;
             if (split[0] == buffer) buffer = null; // Ownership passed to the published single-channel record.

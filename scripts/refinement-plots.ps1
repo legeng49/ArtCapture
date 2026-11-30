@@ -125,11 +125,14 @@ function Test-ExportRulers {
             for($i=0;$i -lt $rows;$i++){
                 $legend=88+$i*$height
                 if($rows -gt 1){$legend+=24}
+                # Four single-card legend entries wrap at 1600 px. At 1800 px they fit on one row.
+                if($rows -eq 1){$legend+=27}
                 $top=$legend+40
                 $checks=@(
                     [Drawing.Rectangle]::new($x-1,$top+20,3,100),
                     [Drawing.Rectangle]::new($x+2,$top,20,19),
-                    [Drawing.Rectangle]::new(30,$legend,$bmp.Width-60,24))
+                    $(if($rows -eq 1){[Drawing.Rectangle]::new(420,$legend,100,24)}
+                      else{[Drawing.Rectangle]::new(1600,$legend,145,24)}))
                 foreach($rect in $checks){
                     $found=$false
                     for($y=$rect.Top;$y -lt $rect.Bottom -and -not $found;$y++){

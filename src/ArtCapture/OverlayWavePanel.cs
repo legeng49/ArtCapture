@@ -224,11 +224,22 @@ namespace ArtCapture
                 foreach (int ch in record.Channels)
                 {
                     var option = (ToolStripMenuItem)card.DropDownItems["overlayCard" + record.CardIndex + "CH" + ch];
+                    option.Text = WaveTrace.ChannelCaption(ch, IsInverted(record, ch));
+                    var inversion = (ToolStripMenuItem)card.DropDownItems["overlayInvertMenu" + record.CardIndex];
+                    ((ToolStripMenuItem)inversion.DropDownItems["overlayInvert" + record.CardIndex + "CH" + ch]).Checked = IsInverted(record, ch);
                     option.Checked = ChannelDisplayed(record, ch);
                     if (option.Checked) count++;
                 }
                 card.Text = "第" + record.CardIndex + "卡 (" + (count == 0 ? "已隐藏" : count + "/" + record.Channels.Count) + ")";
             }
+        }
+
+        internal Func<StoredRecord, int> ResolveInversions;
+        internal event Action<StoredRecord, int, bool> InversionRequested;
+
+        bool IsInverted(StoredRecord record, int ch)
+        {
+            return ResolveInversions != null && (ResolveInversions(record) & (1 << ch)) != 0;
         }
 
         void BuildChannelMenu()
@@ -247,6 +258,8 @@ namespace ArtCapture
                 drop.ShowImageMargin = false;
                 drop.ShowCheckMargin = true;
                 drop.Closing += KeepChannelMenuOpen;
+                var inversions = new ToolStripMenuItem("通道反转（×-1）") { Name = "overlayInvertMenu" + record.CardIndex };
+                ApplyMenuTheme(inversions.DropDown);
                 foreach (int channelNumber in record.Channels)
                 {
                     int ch = channelNumber;
@@ -260,8 +273,16 @@ namespace ArtCapture
                             ChannelVisibilityRequested(record, ch, !ChannelDisplayed(record, ch));
                     };
                     card.DropDownItems.Add(option);
+                    var invert = new ToolStripMenuItem("反转 CH" + ch + " 曲线（×-1）") {
+                        Name = "overlayInvert" + record.CardIndex + "CH" + ch
+                    };
+                    invert.Click += delegate {
+                        if (InversionRequested != null) InversionRequested(record, ch, !IsInverted(record, ch));
+                    };
+                    inversions.DropDownItems.Add(invert);
                 }
                 card.DropDownItems.Add(new ToolStripSeparator());
+                card.DropDownItems.Add(inversions);
                 AddBulkOption(card.DropDownItems, "overlayCard" + record.CardIndex + "ShowAll", "全选该卡", record, WaveFrame.ChannelVisibility.All);
                 AddBulkOption(card.DropDownItems, "overlayCard" + record.CardIndex + "HideAll", "隐藏该卡", record, WaveFrame.ChannelVisibility.None);
             }
@@ -272,6 +293,8 @@ namespace ArtCapture
                 AddBulkOption(channelMenu.Items, "overlayOnlyChannel", "全部卡仅显示 CH" + channel, null, WaveFrame.ChannelVisibility.Only);
             RefreshChannelMenu();
         }
+
+        internal void InvalidateInversion() { visibilityChanged = true; }
 
         public void SetRecords(IEnumerable<StoredRecord> items, bool seconds, bool trigger, int axisMode, double? low, double? high, int? ruler)
         {
@@ -396,14 +419,14 @@ namespace ArtCapture
                     string caption;
                     if (AllVisibleChannels && available)
                     {
-                        string channelList = string.Join("、", shown.Select(ch => "CH" + ch).ToArray());
+                        string channelList = string.Join("、", shown.Select(ch => WaveTrace.ChannelCaption(ch, IsInverted(r, ch))).ToArray());
                         detail += " · " + channelList + "。卡色区分板卡，线型区分通道。点击切换是否叠加。";
                         caption = shortName + " " + (shown.Length <= 2 ? "CH" + string.Join("/", shown) : shown.Length + "路");
                     }
                     else if (available)
                     {
                         string vpp = Vpp(r.Samples[r.Channels.IndexOf(channel)]);
-                        detail += " · CH" + channel + " · Vpp " + vpp + " mV。点击切换是否叠加。";
+                        detail += " · " + WaveTrace.ChannelCaption(channel, IsInverted(r, channel)) + " · Vpp " + vpp + " mV。点击切换是否叠加。";
                         caption = compact && channels.Length > 4 ? shortName : compact ? shortName + " " + vpp + "mV" :
                             "第" + r.CardIndex + "卡 · R" + r.RoundNumber + "   Vpp " + vpp + " mV";
                     }
@@ -413,6 +436,7 @@ namespace ArtCapture
                         caption = compact ? shortName + " " + reason : name + " · " + reason;
                         detail += (AllVisibleChannels ? " · 所有通道" : " · CH" + channel) + reason;
                     }
+                    if (shown.Any(ch => IsInverted(r, ch))) caption += "(反)";
                     var pill = new ChannelPillCheckBox
                     {
                         Name = "overlayCard" + r.CardIndex,
@@ -491,8 +515,8 @@ namespace ArtCapture
                 fullLast = Math.Max(fullLast, (int)Math.Ceiling(v.ToAxis(r, r.TotalPoints - 1)));
                 foreach (int ch in ShownChannels(r))
                     v.Traces.Add(new WaveTrace { Record = r, Data = r.Samples[r.Channels.IndexOf(ch)], Channel = ch,
-                        ColorIndex = r.CardIndex - 1,
-                        Label = "第" + r.CardIndex + "卡 · R" + r.RoundNumber + " · CH" + ch });
+                        ColorIndex = r.CardIndex - 1, Inverted = IsInverted(r, ch),
+                        Label = "第" + r.CardIndex + "卡 · R" + r.RoundNumber + " · " + WaveTrace.ChannelCaption(ch, IsInverted(r, ch)) });
             }
 
             distinctChannels = v.Traces.Select(t => t.Channel).Distinct().OrderBy(ch => ch).ToArray();
@@ -742,7 +766,7 @@ namespace ArtCapture
         {
             double position = view.ToSample(trace.Record, index);
             if (position < 0 || position > trace.Data.Length - 1) return null;
-            return trace.Data[(int)Math.Round(position)];
+            return trace.Sign * trace.Data[(int)Math.Round(position)];
         }
 
         string FormatReadValues(int index, string separator)
@@ -765,6 +789,7 @@ namespace ArtCapture
                 double? reference = ValueAt(baseline, index);
                 lines.Add((multiple ? "CH" + group.Key : heading) + separator + "基准 卡" + baseline.Record.CardIndex);
                 var values = new List<double>();
+                bool comparePolarity = view.ReferenceIndex.HasValue && group.Any(trace => trace.Inverted);
                 foreach (var line in group)
                 {
                     double? value = ValueAt(line, index);
@@ -776,7 +801,13 @@ namespace ArtCapture
                     double v = value.Value;
                     values.Add(v);
                     string difference = reference.HasValue ? (v - reference.Value).ToString("+0.###;-0.###;0", System.Globalization.CultureInfo.InvariantCulture) : "—";
-                    lines.Add(line.Label + separator + PlotView.F(v) + " mV" + separator + "(" + difference + ")");
+                    string comparison = "";
+                    if (comparePolarity)
+                    {
+                        double? atA = ValueAt(line, view.ReferenceIndex.Value);
+                        comparison = separator + (atA.HasValue ? "A→B ΔV " + PlotView.F(v - atA.Value) + " mV" : "A→B —");
+                    }
+                    lines.Add(line.Label + separator + PlotView.F(v) + " mV" + comparison + separator + "(" + difference + ")");
                 }
                 lines.Add("ΔMax-Min" + separator + (values.Count >= 2 ? PlotView.F(values.Max() - values.Min()) + " mV" : "—"));
             }

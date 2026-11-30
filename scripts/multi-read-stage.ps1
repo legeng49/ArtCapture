@@ -110,13 +110,14 @@ function Test-MultiRead {
         foreach ($f in $frames) {if ((Field $f boxes)[2].Checked) {throw '跨卡同步 CH2 显隐失败'}}
         Channel-Command showAllChannels
         foreach ($f in $frames) {
-            if (!(Field $f boxes)[0].Checked -or !(Field $f boxes)[2].Checked -or (Field $f boxes)[1].Checked) {throw '显示所有已采通道失败'}
+            $shown=Field $f boxes
+            if (@(0..3 | Where-Object { !$shown[$_].Checked }).Count -or $shown[4].Checked) {throw '显示所有已采通道失败'}
         }
         Assert-Choices $source '0'
         $menu = Open-Choices $source
         try {
             $live = @($menu.Items | Where-Object {$_.Available -and $_.Name -match '^readCH[0-7]$'} | ForEach-Object Name)
-            if (($live -join ',') -ne 'readCH0,readCH2' -or !$menu.Items['readCH0'].Checked -or $menu.Items['readCH2'].Checked) {
+            if (($live -join ',') -ne 'readCH0,readCH1,readCH2,readCH3' -or !$menu.Items['readCH0'].Checked -or $menu.Items['readCH2'].Checked) {
                 throw '菜单选项与当前已采且显示的通道或默认读数不符'
             }
         } finally { $menu.Close(); Pump }
@@ -124,6 +125,9 @@ function Test-MultiRead {
         Assert-Choices $source '0,2'
         Assert-Choices $follower '0'
         Toggle-Choice $follower 2
+        # Keep CH0 and CH2 visible for the sparse-readout assertions below.
+        (Field $source boxes)[1].Checked = $false
+        (Field $source boxes)[3].Checked = $false
         $b0 = $source.Controls.Find('legend1CH0',$true)[0]
         $b2 = $source.Controls.Find('legend1CH2',$true)[0]
         $b2.Checked = $false; Assert-Choices $source '0'

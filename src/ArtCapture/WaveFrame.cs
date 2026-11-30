@@ -203,6 +203,46 @@ namespace ArtCapture
             return menu;
         }
 
+        public int InvertedMask { get; private set; }
+        internal Func<StoredRecord, int> ResolveInversions;
+        internal event Action<WaveFrame, int> InversionsChanged;
+
+        internal bool IsInverted(int channel) { return (InvertedMask & (1 << channel)) != 0; }
+        internal string ChannelCaption(int channel) { return WaveTrace.ChannelCaption(channel, IsInverted(channel)); }
+
+        internal void SetInvertedChannels(int mask)
+        {
+            mask &= 255;
+            if (InvertedMask == mask) return;
+            InvertedMask = mask;
+            if (record == null) return;
+            RefreshInversionLegend();
+            FitTools();
+            SetReferenceSample(ReferenceA);
+            PublishScale();
+            ResetImage();
+            if (cursorLive && cursorSample >= 0)
+                WriteCursorReadout();
+        }
+
+        void ChangeInversions(int mask)
+        {
+            SetInvertedChannels(mask);
+            if (InversionsChanged != null) InversionsChanged(this, InvertedMask);
+        }
+
+        void RefreshInversionLegend()
+        {
+            foreach (int ch in record.Channels)
+            {
+                CheckBox box = boxes[ch];
+                if (box == null) continue;
+                box.Text = ChannelCaption(ch);
+                box.Width = box.PreferredSize.Width;
+                statsTip.SetToolTip(box, IsInverted(ch) ? "CH" + ch + " 已反转显示（×-1），右键可取消" : "");
+            }
+        }
+
         ContextMenuStrip ChannelMenu()
         {
             if (channelMenu != null) return channelMenu;
@@ -213,10 +253,24 @@ namespace ArtCapture
             var sync = channelMenu.Items.Add("同步此通道显隐到全部卡", null, delegate { RequestVisibility(ChannelVisibility.Match); });
             sync.Name = "syncChannel";
             channelMenu.Items.Add("全部卡显示所有通道", null, delegate { RequestVisibility(ChannelVisibility.All); }).Name = "showAllChannels";
+            channelMenu.Items.Add(new ToolStripSeparator());
+            var invert = new ToolStripMenuItem { Name = "invertChannel" };
+            invert.Click += delegate {
+                int ch = Array.IndexOf(boxes, channelMenu.SourceControl as CheckBox);
+                if (ch >= 0) ChangeInversions(InvertedMask ^ (1 << ch));
+            };
+            channelMenu.Items.Add(invert);
+            var clear = channelMenu.Items.Add("重置本卡通道反转", null, delegate { ChangeInversions(0); });
+            clear.Name = "clearCardInvert";
             channelMenu.Opening += delegate
             {
                 var box = channelMenu.SourceControl as CheckBox;
                 if (box == null) return;
+                int ch = Array.IndexOf(boxes, box);
+                invert.Visible = ch >= 0;
+                invert.Text = "反转 CH" + ch + " 曲线（×-1）";
+                invert.Checked = ch >= 0 && IsInverted(ch);
+                clear.Enabled = InvertedMask != 0;
                 only.Text = "全部卡仅显示 " + box.Text;
                 sync.Text = "同步 " + box.Text + " 显隐到全部卡";
             };
@@ -274,6 +328,8 @@ namespace ArtCapture
             if (value != null && value == record && value.Samples != null)
                 foreach (var samples in value.Samples) SampleExtrema.Invalidate(samples);
             record = value;
+            if (value != null && ResolveInversions != null) InvertedMask = ResolveInversions(value);
+            else if (!sameCard && boundRound >= 0) InvertedMask = 0;
             cursorArmed = false;
             cursorLive = false;
             spanLabel.Visible = true;
@@ -301,6 +357,7 @@ namespace ArtCapture
             {
                 BuildLegend();
                 BuildTools();
+                RefreshInversionLegend();
                 FitTools();
             }
             viewFirst = 0;
@@ -905,7 +962,7 @@ namespace ArtCapture
             {
                 string voltage = index >= 0 && index < record.TotalPoints
                     ? CsvExport.FormatMillivolt(SampleAt(channel, index)) : "—";
-                yield return prefix + "CH" + channel + "\t" + voltage;
+                yield return prefix + ChannelCaption(channel) + "\t" + voltage;
             }
         }
 
@@ -930,7 +987,7 @@ namespace ArtCapture
             else if (EnhancedOverlay && ReadChannels().Length > 1)
                 readout.Text = CursorHudText(false);
             else
-                readout.Text = "光标 CH" + cursorChannel.ToString(CultureInfo.InvariantCulture)
+                readout.Text = "光标 " + ChannelCaption(cursorChannel)
                     + " 序号" + cursorSample.ToString(CultureInfo.InvariantCulture)
                     + " " + CsvExport.FormatMillivolt(SampleAt(cursorChannel, cursorSample)) + " mV";
             readout.AccessibleName = readout.Text;
@@ -977,7 +1034,7 @@ namespace ArtCapture
                 {
                     return 0;
                 }
-                return record.Samples[i][index];
+                return IsInverted(channel) ? -record.Samples[i][index] : record.Samples[i][index];
             }
             return 0;
         }
@@ -1033,10 +1090,11 @@ namespace ArtCapture
                 SampleExtrema.For(samples).Find(start, end, out lowIndex, out highIndex);
                 double low = samples[lowIndex], high = samples[highIndex];
                 int channel = record.Channels[c];
+                WaveTrace.ApplyPolarity(IsInverted(channel), ref low, ref high);
                 string text = "Min " + FormatMv(low) + "   Max " + FormatMv(high) + "   Vpp " + FormatMv(high - low) + " mV";
                 channelStats[channel] = text;
                 channelVpp[channel] = high-low;
-                lines.Add("CH" + channel + ": " + text);
+                lines.Add(ChannelCaption(channel) + ": " + text);
                 min = any ? Math.Min(min, low) : low;
                 max = any ? Math.Max(max, high) : high;
                 any = true;

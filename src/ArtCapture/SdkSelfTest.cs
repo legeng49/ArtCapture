@@ -386,6 +386,11 @@ namespace ArtCapture
             ok &= Check(log, "原生PFI单卡与独立触发", NativePfi());
             ok &= Check(log, "启动就绪按轮通知", ReadyNotification());
             ok &= Check(log, "读回等待状态只提醒一次", ReadTimeoutNotification());
+            ok &= Check(log, "READBACK_STALL", ReadbackStall(log));
+            ok &= Check(log, "READBACK_RETRY_OK", ReadbackRetry());
+            ok &= Check(log, "READBACK_CANCEL", CancelReadback(log));
+            ok &= Check(log, "NAN_VOLTAGE", NonFiniteVoltage("NAN_VOLTAGE"));
+            ok &= Check(log, "INF_VOLTAGE", NonFiniteVoltage("INF_VOLTAGE"));
             ok &= Check(log, "通道组合", OtherChannels());
             ok &= Check(log, "D0 双极性量程", WideRanges());
             ok &= Check(log, "单卡", SingleCard());
@@ -508,6 +513,53 @@ namespace ArtCapture
                 && states[0].Contains("正在读取") && states[1].Contains("-200299");
         }
 
+        static bool ReadbackStall(StringBuilder log)
+        {
+            const string key = "ARTCAPTURE_READBACK_TIMEOUT_MS";
+            string previous = Environment.GetEnvironmentVariable(key);
+            try
+            {
+                Environment.SetEnvironmentVariable(key, "160");
+                var round = Round(2, -1, false);
+                round.Cards[0].ResourceName = "READBACK_STALL";
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var controller = Drive(NativeArtScope.Load(TestDll()), round, Cards(2));
+                var records = controller.LastPublished();
+                string status = controller.StatusFor("PXI1Slot1");
+                log.AppendLine("READBACK_STALL elapsedMs=" + clock.ElapsedMilliseconds + " " + status);
+                return !controller.CanEndWait && records.Count == 1 && records[0].CardIndex == 2 &&
+                    records[0].Samples[0][0] == 125 && status.Contains("已触发但读回超时") && status.Contains("-200299");
+            }
+            finally { Environment.SetEnvironmentVariable(key, previous); }
+        }
+
+        static bool ReadbackRetry()
+        {
+            var controller = NativeRound("READBACK_RETRY_OK", 4, 2);
+            var records = controller.LastPublished();
+            return !controller.CanEndWait && records.Count == 1 && records[0].Samples[1][2] == -38;
+        }
+
+        static bool CancelReadback(StringBuilder log)
+        {
+            var scope = NativeArtScope.Load(TestDll());
+            var round = Round(1, -1, false);
+            round.Cards[0].ResourceName = "READBACK_STALL";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var result = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null, null,
+                delegate(int index, string state) { if (state.Contains("-200299")) scope.RequestCancel(); });
+            log.AppendLine("READBACK_CANCEL elapsedMs=" + clock.ElapsedMilliseconds);
+            return result.Count == 1 && !result[0].Success && result[0].Error == "已取消" &&
+                clock.ElapsedMilliseconds < 1000;
+        }
+
+        static bool NonFiniteVoltage(string resource)
+        {
+            var controller = NativeRound(resource, 4, 2);
+            return !controller.CanEndWait && controller.LastPublished().Count == 0 &&
+                controller.StatusFor("PXI1Slot1").Contains("ArtScope_FetchVoltage (SDK -1)");
+        }
+
         static bool ReadyNotification()
         {
             for (int mode = 0; mode <= 2; mode++)
@@ -530,13 +582,28 @@ namespace ArtCapture
 
         static bool OtherChannels()
         {
-            RecordingArtScope scope = new RecordingArtScope();
-            FrozenRound round = Round(4, -1, false);
-            round.Channels.Clear();
-            round.Channels.Add(1);
-            round.Channels.Add(3);
-            Drive(scope, round, Cards(4));
-            return Has(scope, "ConfigureVertical", "channels=1,3");
+            foreach (var channels in new[] { new[] { 0, 2 }, new[] { 1 } })
+            {
+                var scope = new RecordingArtScope();
+                var round = Round(1, -1, false);
+                round.Channels.Clear();
+                round.Channels.AddRange(channels);
+                var result = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null)[0];
+                if (result.Success || result.Error != AcquisitionChannels.Requirement ||
+                    scope.Count("ConfigureVertical", "PXI") != 0) return false;
+            }
+            foreach (int count in new[] { 1, 4, 8 })
+            {
+                var scope = new RecordingArtScope();
+                var round = Round(1, -1, false);
+                round.Channels.Clear();
+                for (int i = 0; i < count; i++) round.Channels.Add(i);
+                var result = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null)[0];
+                string expected = count == 1 ? "0" : count == 4 ? "0,1,2,3" : "0,1,2,3,4,5,6,7";
+                if (!result.Success || result.Samples.Length != count ||
+                    !Has(scope, "ConfigureVertical", "channels=" + expected + " ")) return false;
+            }
+            return true;
         }
 
         static bool WideRanges()
@@ -546,8 +613,8 @@ namespace ArtCapture
             round.Cards[1].Range = CardRanges.OneVolt;
             RoundController controller = Drive(scope, round, Cards(4));
             return controller.LastPublished().Count == 4
-                && Has(scope, "ConfigureVertical", "PXI1Slot2 channels=0,2 rangeCode=2 ")
-                && Has(scope, "ConfigureVertical", "PXI1Slot4 channels=0,2 rangeCode=0 ");
+                && Has(scope, "ConfigureVertical", "PXI1Slot2 channels=0,1,2,3 rangeCode=2 ")
+                && Has(scope, "ConfigureVertical", "PXI1Slot4 channels=0,1,2,3 rangeCode=0 ");
         }
 
         static bool SingleCard()
@@ -878,7 +945,7 @@ namespace ArtCapture
         {
             RoundController rc = NativeRound("Dev8586", 4, 2);
             List<StoredRecord> published = rc.LastPublished();
-            if (published.Count != 1 || published[0].Samples == null || published[0].Samples.Length != 2)
+            if (published.Count != 1 || published[0].Samples == null || published[0].Samples.Length != 4)
             {
                 return false;
             }
@@ -897,8 +964,8 @@ namespace ArtCapture
             HardwareCard row = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null)[0];
             if (firstSample < 0)
                 return !row.Success && row.Samples == null && row.Error != null && row.Error.Contains("16");
-            if (!row.Success || row.Samples == null || row.Samples.Length != 2) return false;
-            for (int c = 0; c < 2; c++)
+            if (!row.Success || row.Samples == null || row.Samples.Length != 4) return false;
+            for (int c = 0; c < 4; c++)
             {
                 if (row.Samples[c].Length != 5) return false;
                 for (int i = 0; i < 5; i++)
@@ -1039,8 +1106,7 @@ namespace ArtCapture
             round.SampleRateHertz = 1000000;
             round.TotalPoints = 10;
             round.PreTriggerPoints = 3;
-            round.Channels.Add(0);
-            round.Channels.Add(2);
+            round.Channels.AddRange(new[] { 0, 1, 2, 3 });
             for (int i = 0; i < count; i++)
             {
                 FrozenCard card = new FrozenCard();
@@ -1075,9 +1141,7 @@ namespace ArtCapture
 
         static double[][] Wave(int count, double first, double second)
         {
-            double[][] wave = new double[2][];
-            wave[0] = new double[count];
-            wave[1] = new double[count];
+            double[][] wave = { new double[count], new double[count], new double[count], new double[count] };
             for (int i = 0; i < count; i++)
             {
                 wave[0][i] = first;

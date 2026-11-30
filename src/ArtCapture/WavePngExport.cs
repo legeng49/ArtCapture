@@ -17,6 +17,21 @@ namespace ArtCapture
         public int ChannelStyle;
         public double[] Data;
         public string Label;
+        public bool Inverted;
+        public double Sign { get { return Inverted ? -1.0 : 1.0; } }
+
+        internal static string ChannelCaption(int channel, bool inverted)
+        {
+            return "CH" + channel + (inverted ? "(反)" : "");
+        }
+
+        internal static void ApplyPolarity(bool inverted, ref double low, ref double high)
+        {
+            if (!inverted) return;
+            double rawLow = low;
+            low = -high;
+            high = -rawLow;
+        }
 
         // The card supplies the color. In a multi-channel overlay the channel supplies the stroke.
         static readonly float[][] channelDashes =
@@ -161,6 +176,7 @@ namespace ArtCapture
             SampleExtrema.For(line.Data).Find(firstValue, to, out lowIndex, out highIndex);
             low = line.Data[lowIndex];
             high = line.Data[highIndex];
+            WaveTrace.ApplyPolarity(line.Inverted, ref low, ref high);
             return true;
         }
 
@@ -400,7 +416,7 @@ namespace ArtCapture
             var pts = new List<PointF>();
             Action<int> add = delegate (int i)
             {
-                pts.Add(new PointF(X(a, ToAxis(line.Record, i)), Y(a, line.Data[i], min, max)));
+                pts.Add(new PointF(X(a, ToAxis(line.Record, i)), Y(a, line.Sign * line.Data[i], min, max)));
             };
             int bucket = Math.Max(1, (int)Math.Ceiling((last - first + 1.0) / Math.Max(1, a.Width)));
             var extrema = SampleExtrema.For(line.Data);

@@ -613,9 +613,10 @@ foreach ($count in 4, 5) {
         Click-Exact $run.Proc $run.Win '开始采集'
         $history = Wait-Line $run.Win '历史明细：' 'N10' 10 "history captured ($count cards)"
         [void][RoundUi]::ClickText([IntPtr]$run.Win.Current.NativeWindowHandle, '展开设置')
+        Click-Exact $run.Proc $run.Win '1通道'
         Set-RoundChannel $run.Win 2 $false
         $history = Get-Line $run.Win '历史明细：'
-        foreach ($part in @('设备SIM-8586-1', '轮1', 'CH0+CH2', 'N10', 'P3', '单位mV', '每通道10点', '首点250', '触发后20')) {
+        foreach ($part in @('设备SIM-8586-1', '轮1', 'CH0+CH1+CH2+CH3', 'N10', 'P3', '单位mV', '每通道10点', '首点-1001', '触发后1004')) {
             if ($history.IndexOf($part, [StringComparison]::Ordinal) -lt 0) { Fail "history lost [$part] in $history" }
         }
         Write-Output "history-$count CH2=On->Off $history"

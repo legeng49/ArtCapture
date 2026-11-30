@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Configuration;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -29,6 +31,27 @@ namespace ArtCapture
         public bool Started;
         public bool Closed;
         public int HardwarePoints;
+    }
+
+    static class AcquisitionChannels
+    {
+        internal const string Requirement = "采集卡 SDK 仅支持从 CH0 起开启 1、4 或 8 个通道。";
+
+        internal static bool IsValidMask(int mask) { return mask == 1 || mask == 15 || mask == 255; }
+
+        internal static int NormalizeChannelMask(int mask)
+        {
+            return (mask & 240) != 0 ? 255 : (mask & 14) != 0 ? 15 : 1;
+        }
+
+        internal static bool IsValidChannelList(IList<int> channels)
+        {
+            if (channels == null || (channels.Count != 1 && channels.Count != 4 && channels.Count != 8))
+                return false;
+            for (int i = 0; i < channels.Count; i++)
+                if (channels[i] != i) return false;
+            return true;
+        }
     }
 
     static class HardwareRound
@@ -362,6 +385,24 @@ namespace ArtCapture
             use.Started = true;
         }
 
+        internal static long ReadbackTimeoutMilliseconds(FrozenRound round)
+        {
+            int seconds;
+            long baseMs = int.TryParse(ConfigurationManager.AppSettings["Station.ReadbackTimeoutSeconds"],
+                NumberStyles.None, CultureInfo.InvariantCulture, out seconds) && seconds >= 5 && seconds <= 600
+                ? seconds * 1000L : 30000L;
+#if SELF_TEST
+            int testMs;
+            if (int.TryParse(Environment.GetEnvironmentVariable("ARTCAPTURE_READBACK_TIMEOUT_MS"),
+                NumberStyles.None, CultureInfo.InvariantCulture, out testMs) && testMs > 0)
+                baseMs = testMs;
+#endif
+            long postTriggerMs = round.SampleRateHertz > 0
+                ? (long)Math.Ceiling(Math.Max(0L, (long)round.TotalPoints - round.PreTriggerPoints) * 1000.0 / round.SampleRateHertz)
+                : 0;
+            return baseMs + postTriggerMs;
+        }
+
         static void ReadBack(IArtScope scope, object ticket, HandleUse use, FrozenRound round, Action<int, string> onReadState)
         {
             if (scope.IsAttemptCancelled(ticket))
@@ -380,10 +421,12 @@ namespace ArtCapture
                 return;
             }
             const int ReadTimeout = -200299;
-            bool timeoutReported = false;
+            int timeoutHits = 0;
+            long timeoutMs = ReadbackTimeoutMilliseconds(round);
             // GetReadLength validated the aligned size against the shared hardware cell budget.
             double[] buffer = native == null ? null : new double[checked(use.HardwarePoints * round.Channels.Count)];
             int first = round.PreTriggerPoints == round.TotalPoints ? use.HardwarePoints - round.TotalPoints : 0;
+            var readbackClock = Stopwatch.StartNew();
             while (true)
             {
                 if (scope.IsAttemptCancelled(ticket))
@@ -427,12 +470,35 @@ namespace ArtCapture
                 }
                 if (code == ReadTimeout)
                 {
-                    if (!timeoutReported && use.TriggeredInTime && onReadState != null)
-                    {
+                    if (++timeoutHits == 1 && use.TriggeredInTime && onReadState != null)
                         onReadState(use.Card.Index, "已触发，等待数据读回（SDK -200299，可结束等待）");
-                        timeoutReported = true;
+                    long elapsed = readbackClock.ElapsedMilliseconds;
+                    if (elapsed >= timeoutMs)
+                    {
+                        use.Row.Error = "已触发但读回超时（SDK -200299，等待 " +
+                            (timeoutMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + " 秒）";
+                        var trace = AcquisitionTrace.Current;
+                        if (native != null)
+                        {
+                            try
+                            {
+                                bool triggered;
+                                string error = native.ReadStatus(use.Handle, out triggered);
+                                if (trace != null)
+                                    trace.Line("readback final status card=" + use.Card.Index + " triggered=" + triggered +
+                                        (error == null ? "" : " error=" + error));
+                            }
+                            catch (Exception ex)
+                            {
+                                if (trace != null) trace.Line("readback final status card=" + use.Card.Index + " error=" + ex.Message);
+                            }
+                        }
+                        if (trace != null)
+                            trace.Line("readback timeout card=" + use.Card.Index + " hits=" + timeoutHits +
+                                " elapsedMs=" + elapsed + " limitMs=" + timeoutMs);
+                        return;
                     }
-                    Thread.Sleep(20);
+                    Thread.Sleep((int)Math.Min(20, timeoutMs - elapsed));
                     continue;
                 }
                 use.Row.Error = code < 0 ? SdkError("FetchVoltage", code) :
@@ -495,6 +561,7 @@ namespace ArtCapture
 
         static string Configure(IArtScope scope, IntPtr handle, FrozenRound round, FrozenCard card, int hardwarePoints)
         {
+            if (!AcquisitionChannels.IsValidChannelList(round.Channels)) return AcquisitionChannels.Requirement;
             int code = scope.ConfigureAcquisitionMode(handle, ArtScopeNames.SampModeFinite);
             if (code < 0) return SdkError("ConfigureAcquisitionMode", code);
             StringBuilder channels = new StringBuilder();

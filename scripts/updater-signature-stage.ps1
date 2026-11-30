@@ -93,6 +93,25 @@ try{
         if(($before -join ',') -ne ($after -join ',') -or @(Get-ChildItem $target -Force).Count -ne 3){throw 'destination changed'}
         "PASS Install $test rejected (0x$expected); unchanged hashes=$($after -join ',')"
     }
+    # Successful replacement preserves station XML and files alongside the installation.
+    SetPolicy $target 'false' $a[0]
+    $profile=Folder profile
+    $slot=Join-Path $profile 'PanelSlots'
+    [void][IO.Directory]::CreateDirectory($slot)
+    $markers=@((Join-Path $profile 'presets.json'),(Join-Path $slot 'fixture.json'),(Join-Path $profile 'preferences.txt'))
+    foreach($file in $markers){[IO.File]::WriteAllText($file,"fixture $([IO.Path]::GetFileName($file))")}
+    $original=@($markers | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+    Package $signedA
+    [void]$install.Invoke($null,@([string]$stage,[string]$target,$version))
+    $config=[xml][IO.File]::ReadAllText((Join-Path $target 'ArtCapture.exe.config'))
+    $settings=$config.configuration.appSettings.add
+    if(($settings | Where-Object key -eq 'Station.UpdateSignerThumbprints').value -ne $a[0] -or
+       ($settings | Where-Object key -eq 'Station.UpdateRequireSigned').value -ne 'false' -or
+       (Get-FileHash (Join-Path $target 'ArtCapture.exe')).Hash -ne (Get-FileHash $signedA).Hash){
+        throw 'Successful update did not preserve Station settings and install the expected executable'
+    }
+    if(($original -join ',') -ne ((@($markers | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })) -join ',')){throw 'Profile files changed'}
+    'PASS successful Install: Station settings and profile files retained'
 }finally{
     if((Split-Path -Parent $root) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and (Split-Path -Leaf $root) -like 'ArtCapture-signature-*'){[IO.Directory]::Delete($root,$true)}
 }

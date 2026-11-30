@@ -82,6 +82,10 @@ try{
     (Field $form detailsButton).PerformClick();Pump
     if((Field $form detailsPanel).Height -ne 0){throw '运行明细未收起'}
     $form.Controls.Find('channel2',$true)[0].Checked=$true
+    if ((($form.Controls.Find('channel0',$true)[0].Checked) -and $form.Controls.Find('channel1',$true)[0].Checked -and
+        $form.Controls.Find('channel3',$true)[0].Checked -and !$form.Controls.Find('channel4',$true)[0].Checked) -ne $true) {
+        throw 'CH2 did not select the four-channel SDK mode'
+    }
     # The time-axis fixtures below expect one microsecond per sample.
     Call $form SetSampleRateHertz @([int]1000000)
     (Field $form startButton).PerformClick()
@@ -349,6 +353,7 @@ try{
     (@($strip.Controls|Where-Object Text -eq 'CH2')[0]).PerformClick();Pump
     $savedView=$overlay.Snapshot()
     Click 'compareView'
+    $form.Controls.Find('channel2',$true)[0].Checked=$true
     (Field $form modeCombo).SelectedIndex=1
     (Field $form targetCombo).SelectedIndex=0
     (Field $form startButton).PerformClick()

@@ -29,9 +29,11 @@ foreach ($cards in 4,5) {
             $record.SampleCount = $record.TotalPoints
             $record.RoundNumber = 1
             $record.CardIndex = $id
-            $record.Channels.Add(0)
-            $record.Channels.Add(2)
-            $record.Samples = [double[][]]@([CursorData]::Channel($record.TotalPoints,0),[CursorData]::Channel($record.TotalPoints,2))
+            $record.Samples = [double[][]]::new(4)
+            foreach ($ch in 0..3) {
+                $record.Channels.Add($ch)
+                $record.Samples[$ch] = [CursorData]::Channel($record.TotalPoints,$ch)
+            }
             $frame = [Activator]::CreateInstance($wave,$true)
             $hostForm.Controls.Add($frame)
             $frame.Top = ($id-1) * $frame.Height
@@ -63,7 +65,7 @@ foreach ($cards in 4,5) {
                         $event = [Windows.Forms.MouseEventArgs]::new('None',0,$x,$y,0)
                         Action $frame OnCanvasMove @($canvas,$event)
                         $idx = [int][Math]::Round(($x-$area.Left)/$area.Width*($record.TotalPoints-1))
-                        $value = $record.Samples[1][$idx].ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+                        $value = $record.Samples[2][$idx].ToString('R',[Globalization.CultureInfo]::InvariantCulture)
                         if ($readout.Text -ne "光标 CH2 序号$idx $value mV") { throw "原始点读数异常 $($readout.Text)" }
                         if ($step % 16 -eq 0) { Render $canvas $bitmap }
                         if ($frame.Bounds -ne $bounds -or -not [object]::ReferenceEquals($cache,(Field $frame waveImage))) { throw '移动时重排或重建波形' }
@@ -78,7 +80,7 @@ foreach ($cards in 4,5) {
                     if ($bitmap.GetPixel($x,$y) -ne $cache.GetPixel($x,$y)) { throw '移出后背景未恢复' }
                 }
                 $boxes = Field $frame boxes
-                if ($boxes[1].Enabled) { throw '未采通道可操作' }
+                if ($boxes[4].Enabled) { throw '未采通道可操作' }
                 $boxes[2].Checked = $false
                 Render $canvas $bitmap
                 if ([object]::ReferenceEquals($cache,(Field $frame waveImage)) -or $selector.Items.Contains('CH2')) { throw '隐藏曲线未刷新' }
@@ -91,6 +93,6 @@ foreach ($cards in 4,5) {
                 if ((Field $frame viewFirst) -ne 0 -or (Field $frame viewLast) -ne $record.TotalPoints-1) { throw '全图恢复失败' }
             } finally { $bitmap.Dispose() }
         }
-        Write-Output "$cards 卡通过，每卡双通道、100003 点、160 次移动，逐点 mV 与局部重绘均吻合"
+        Write-Output "$cards 卡通过，每卡四通道、100003 点、160 次移动，逐点 mV 与局部重绘均吻合"
     } finally { $hostForm.Dispose() }
 }

@@ -16,6 +16,7 @@ namespace ArtCapture
         bool batchingParticipation;
         readonly Dictionary<string, CardPreset> pendingCards = new Dictionary<string, CardPreset>(StringComparer.OrdinalIgnoreCase);
         string pendingTarget;
+        string[] presetCardOrder = new string[0];
 
         bool RememberAcquisition { get { return !session.Simulated && PreferencesEnabled; } }
         bool CanChangePreset { get { return !detectingCards && !AcquisitionSettingsLocked && offlineRecords == null; } }
@@ -96,8 +97,7 @@ namespace ArtCapture
 
         AcquisitionPreset CapturePreset()
         {
-            int mask = 0;
-            for (int i = 0; i < channelBoxes.Count; i++) if (channelBoxes[i].Checked) mask |= 1 << i;
+            int mask = CheckedChannelMask();
             return new AcquisitionPreset {
                 Mode = modeCombo.SelectedIndex, Target = SelectedDeviceId(), Channels = mask,
                 Hertz = CurrentSampleRateHertz(), Unit = sampleRateUnit.Text, Points = (int)totalPoints.Value,
@@ -109,14 +109,17 @@ namespace ArtCapture
         void ApplyPreset(AcquisitionPreset preset)
         {
             if (!CanChangePreset) return;
+            CancelCardDrag();
+            StopCardAnimation();
             preset.Validate();
             sampleRateUnit.SelectedItem = preset.Unit;
             SetSampleRateHertz(preset.Hertz);
             totalPoints.Value = preset.Points;
             preTrigger.Value = preset.PreTrigger;
             triggerWait.Value = preset.WaitSeconds;
-            for (int i = 0; i < channelBoxes.Count; i++) channelBoxes[i].Checked = (preset.Channels & (1 << i)) != 0;
+            SetChannelMode(preset.Channels);
             modeCombo.SelectedIndex = preset.Mode;
+            presetCardOrder = preset.Cards.Select(card => card.DeviceId).ToArray();
             pendingCards.Clear();
             foreach (var card in preset.Cards) pendingCards.Add(card.DeviceId, card);
             pendingTarget = preset.Target;
@@ -139,6 +142,10 @@ namespace ArtCapture
                     if (!pendingCards.TryGetValue(row.DeviceId, out card) ||
                         row.Source.DiscoveryIssue != null || !row.SetPreset(card)) continue;
                     pendingCards.Remove(row.DeviceId);
+                    deviceInversions[row.DeviceId] = card.InvertedChannels;
+                    WaveFrame frame;
+                    if (waveFrames.TryGetValue(row.DeviceId, out frame) && !frame.OfflineReview)
+                        frame.SetInvertedChannels(card.InvertedChannels);
                     if (string.Equals(row.DeviceId, pendingTarget, StringComparison.OrdinalIgnoreCase) && row.Participating)
                     {
                         target = row.DeviceId;
@@ -146,7 +153,24 @@ namespace ArtCapture
                     }
                 }
             });
-            RebuildTargetCombo(target);
+            var ordered = rows.OrderBy(row => {
+                int index = Array.FindIndex(presetCardOrder, id => string.Equals(id, row.DeviceId, StringComparison.OrdinalIgnoreCase));
+                return index < 0 ? int.MaxValue : index;
+            }).ToArray();
+            if (!rows.SequenceEqual(ordered))
+            {
+                cardFlow.SuspendLayout();
+                try
+                {
+                    rows.Clear();
+                    rows.AddRange(ordered);
+                    for (int i = 0; i < rows.Count; i++) cardFlow.Controls.SetChildIndex(rows[i], i);
+                    RefreshCardOrder(target);
+                }
+                finally { cardFlow.ResumeLayout(); }
+            }
+            else RebuildTargetCombo(target);
+            if (waveFrames.Count != 0) { overlay.InvalidateInversion(); UpdateComparison(); }
         }
 
         void RestoreLastPreset()
@@ -161,18 +185,28 @@ namespace ArtCapture
             });
         }
 
+        void SaveLastPresetNow()
+        {
+            if (!RememberAcquisition || presetStore == null) return;
+            var snapshot = CapturePreset();
+            if (pendingTarget != null) snapshot.Target = pendingTarget;
+            if (pendingCards.Count != 0)
+            {
+                var cards = snapshot.Cards.Concat(pendingCards.Values
+                    .Where(card => !snapshot.Cards.Any(current => string.Equals(current.DeviceId, card.DeviceId, StringComparison.OrdinalIgnoreCase))));
+                snapshot.Cards = cards.OrderBy(card => {
+                    int index = Array.FindIndex(presetCardOrder, id => string.Equals(id, card.DeviceId, StringComparison.OrdinalIgnoreCase));
+                    return index < 0 ? int.MaxValue : index;
+                }).Take(5).ToArray();
+            }
+            presetStore.SaveLast(snapshot);
+            if (analysis != null) analysis.SavePreferences();
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            if (RememberAcquisition && presetStore != null)
-            {
-                try
-                {
-                    var snapshot = CapturePreset();
-                    if (pendingTarget != null) snapshot.Target = pendingTarget;
-                    presetStore.SaveLast(snapshot);
-                }
-                catch (Exception ex) { MessageBox.Show(this, ex.Message, "上次采集参数保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-            }
+            try { SaveLastPresetNow(); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "上次采集参数保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             base.OnFormClosed(e);
         }
 
@@ -208,7 +242,7 @@ namespace ArtCapture
             {
                 return new CardPreset { DeviceId = DeviceId, Model = ModelName, Participating = Participating,
                     Range = rangeBox.Text, Source = sourceBox.Text, Channel = channelBox.SelectedIndex,
-                    Edge = edgeBox.Text, Threshold = thresholdBox.Value };
+                    Edge = edgeBox.Text, Threshold = thresholdBox.Value, InvertedChannels = host.DeviceInversions(DeviceId) };
             }
 
             public bool SetPreset(CardPreset saved)

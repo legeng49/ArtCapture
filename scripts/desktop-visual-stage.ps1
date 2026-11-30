@@ -4,6 +4,37 @@ $ErrorActionPreference='Stop'
 if (![Environment]::Is64BitProcess) { throw '请用 x64 Windows PowerShell 运行。' }
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 Add-Type -Path (Join-Path $PSScriptRoot 'fixtures\VisualWindows.cs') -ReferencedAssemblies System.Drawing
+Add-Type -AssemblyName Accessibility
+Add-Type -ReferencedAssemblies Accessibility -TypeDefinition @'
+using Accessibility;
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class VisualLegend {
+    delegate bool ChildCallback(IntPtr child, IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr root, ChildCallback callback, IntPtr param);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr child, StringBuilder label, int length);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr child, uint objectId, ref Guid id, out IAccessible item);
+    public static bool Hide(IntPtr root, string expected) {
+        bool found = false;
+        EnumChildWindows(root, delegate(IntPtr child, IntPtr unused) {
+            var label = new StringBuilder(32);
+            GetWindowText(child, label, label.Capacity);
+            if (label.ToString() != "CH3") return true;
+            IAccessible item;
+            Guid id = typeof(IAccessible).GUID;
+            if (AccessibleObjectFromWindow(child, unchecked((uint)-4), ref id, out item) != 0 ||
+                item == null || item.get_accName(0) != expected || (int)item.get_accRole(0) != 44)
+                return true;
+            const int Checked = 0x10;
+            if (((int)item.get_accState(0) & Checked) != 0) item.accDoDefaultAction(0);
+            found = ((int)item.get_accState(0) & Checked) == 0;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
 $previous=[VisualWindows]::SetThreadDpiAwarenessContext([IntPtr](-4))
 function Wait-For($predicate,[string]$label) {
     $sw=[Diagnostics.Stopwatch]::StartNew()
@@ -42,7 +73,8 @@ try{
     $w=[Math]::Min($work.Width,[int](1440*$scale));$h=[Math]::Min($work.Height,[int](900*$scale))
     [VisualWindows]::Position($main,$work.Left+[int](($work.Width-$w)/2),$work.Top+[int](($work.Height-$h)/2),$w,$h)
     Wait-For {[VisualWindows]::Child($main,'开始采集') -ne [IntPtr]::Zero} '设置页'
-    Click-On $main 'CH2'
+    Save-Shot $main 'settings-default-one'
+    Click-On $main '4通道'
     Save-Shot $main 'settings-five'
     Click-On $main '深色主题'
     Wait-For {[VisualWindows]::Child($main,'浅色主题') -ne [IntPtr]::Zero} '深色设置'
@@ -53,7 +85,19 @@ try{
     Wait-For {([VisualWindows]::Child($main,'展开设置') -ne [IntPtr]::Zero) -or ([VisualWindows]::Child($main,'收起设置') -ne [IntPtr]::Zero)} '五卡波形'
     if([VisualWindows]::Child($main,'展开设置') -ne [IntPtr]::Zero){Click-On $main '展开设置'}
     Wait-For {[VisualWindows]::Child($main,'收起设置') -ne [IntPtr]::Zero} '波形与设置侧栏'
+    # The simulator generates identical columns at this N. Hide CH3 on the waveform only
+    # so the green CH2 pixels remain independently detectable in all five plots.
+    foreach($card in 1..5){
+        Wait-For { [VisualLegend]::Hide($main,"legend${card}CH3") } "CH3 legend for card $card"
+    }
     Save-Shot $main 'wave-sidebar'
+    Click-On $main '返回修改设置'
+    Wait-For {[VisualWindows]::Child($main,'查看波形') -ne [IntPtr]::Zero} '全宽修改设置'
+    Click-On $main '8通道'
+    Save-Shot $main 'edit-settings-full'
+    Click-On $main '← 返回波形'
+    Wait-For {[VisualWindows]::Child($main,'展开设置') -ne [IntPtr]::Zero} '返回历史波形'
+    Click-On $main '展开设置'
     Click-On $main '深色主题'
     Wait-For {[VisualWindows]::Child($main,'浅色主题') -ne [IntPtr]::Zero} '切换深色主题'
     Save-Shot $main 'dark'

@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Globalization;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -58,6 +59,8 @@ namespace ArtCapture
                 FinishDeferredClose();
                 return;
             }
+            if (editingSettingsFull && rounds.CanSave && !AcquisitionSettingsLocked)
+                ReturnToWaveSettings();
             ApplyRoundPresentation();
         }
 
@@ -135,7 +138,7 @@ namespace ArtCapture
         {
             int listHeight = 20 * (published.Count + 1);
             int captionTop = 12 + listHeight + 6;
-            using (var dialog = new ExportDialog(this, "选择本轮CSV目录", captionTop + 142))
+            using (var dialog = new ExportDialog(this, "选择本轮CSV目录", captionTop + 166))
             {
                 Label hint = new Label();
                 hint.Location = new Point(dialog.Px(16), dialog.Px(12));
@@ -149,7 +152,7 @@ namespace ArtCapture
                 }
                 hint.Text = names.ToString();
                 ExportPathBox box = new ExportPathBox();
-                box.Text=lastExportDirectory;
+                box.Text = InitialDatedDirectory();
                 box.Name = "exportDirectory";
                 box.AccessibleName = "导出目录输入";
                 box.Location = new Point(dialog.Px(16), dialog.Px(captionTop + 22));
@@ -162,22 +165,24 @@ namespace ArtCapture
                 browse.Text = "浏览";
                 browse.Location = new Point(dialog.Px(528), box.Top);
                 browse.Width = dialog.Px(96);
+                var useDateFolder = DateFolderOption(dialog, captionTop + 51);
                 browse.Click += delegate
                 {
                     string picked = BrowseDirectory(dialog);
                     if (!string.IsNullOrEmpty(picked))
                     {
-                        box.Text = picked;
-                        box.LastSet = picked;
+                        box.Text = useDateFolder.Checked ? ResolveDatedDirectory(picked, DateTime.Now) : picked;
+                        box.LastSet = box.Text;
                     }
                 };
                 Label feedback = new Label();
                 feedback.Name = "exportFeedback";
-                feedback.Location = new Point(dialog.Px(16), dialog.Px(captionTop + 54));
+                feedback.Location = new Point(dialog.Px(16), dialog.Px(captionTop + 78));
                 feedback.Size = new Size(dialog.Px(608), dialog.Px(40));
+                BindDateFolderPreview(box, useDateFolder, feedback);
                 Button ok = new ModernButton();
                 ok.Text = "确定";
-                ok.Location = new Point(dialog.Px(448), dialog.Px(captionTop + 100));
+                ok.Location = new Point(dialog.Px(448), dialog.Px(captionTop + 124));
                 ok.Size = new Size(dialog.Px(80), dialog.Px(28));
                 Button cancel = new ModernButton();
                 cancel.Text = "取消";
@@ -187,6 +192,7 @@ namespace ArtCapture
                 dialog.Controls.Add(hint);
                 dialog.Controls.Add(caption);
                 dialog.Controls.Add(box);
+                dialog.Controls.Add(useDateFolder);
                 dialog.Controls.Add(browse);
                 dialog.Controls.Add(feedback);
                 dialog.Controls.Add(ok);
@@ -210,7 +216,7 @@ namespace ArtCapture
                         return;
                     }
                     feedback.ForeColor = UiTheme.Current.Success;
-                    feedback.Text = "将保存到 " + full;
+                    feedback.Text = Directory.Exists(full) ? "将保存到 " + full : "将创建并保存到 " + full;
                     chosen = full;
                     dialog.DialogResult = DialogResult.OK;
                 };
@@ -222,6 +228,64 @@ namespace ArtCapture
                 }
                 return chosen;
             }
+        }
+
+        static CheckBox DateFolderOption(ExportDialog dialog, int y)
+        {
+            return new ChannelPillCheckBox {
+                Name = "useDateFolder", Text = "按当天日期建子目录 (yyyy-MM-dd)",
+                Checked = true, AutoSize = true, Location = new Point(dialog.Px(16), dialog.Px(y))
+            };
+        }
+
+        static void BindDateFolderPreview(TextBox box, CheckBox useDateFolder, Label feedback)
+        {
+            Action preview = delegate
+            {
+                string full;
+                if (NormalizeDirectory(box.Text, out full) == null)
+                {
+                    feedback.ForeColor = UiTheme.Current.TextSecondary;
+                    feedback.Text = (Directory.Exists(full) ? "将保存到 " : "将创建并保存到 ") + full;
+                }
+                else feedback.Text = "";
+            };
+            useDateFolder.CheckedChanged += delegate
+            {
+                string current = box.Text;
+                if (string.IsNullOrEmpty(current)) return;
+                string full;
+                if (NormalizeDirectory(current, out full) != null) return;
+                if (useDateFolder.Checked)
+                    box.Text = ResolveDatedDirectory(full, DateTime.Now);
+                else if (Path.GetFileName(full) == DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                    box.Text = Path.GetDirectoryName(full);
+            };
+            box.TextChanged += delegate { preview(); };
+            preview();
+        }
+
+        string InitialDatedDirectory()
+        {
+            string root = lastExportDirectory;
+            if (string.IsNullOrEmpty(root))
+                root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            return string.IsNullOrEmpty(root) ? "" : ResolveDatedDirectory(root, DateTime.Now);
+        }
+
+        internal static string ResolveDatedDirectory(string baseDirectory, DateTime localNow)
+        {
+            string full = Path.GetFullPath(baseDirectory);
+            string root = Path.GetPathRoot(full);
+            if (full.Length > root.Length) full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string today = localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            DateTime dated;
+            if (DateTime.TryParseExact(Path.GetFileName(full), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dated))
+            {
+                if (dated.Date == localNow.Date) return full;
+                if (dated.Date < localNow.Date) return Path.Combine(Path.GetDirectoryName(full), today);
+            }
+            return Path.Combine(full, today);
         }
 
         string BrowseDirectory(IWin32Window owner)
@@ -272,11 +336,14 @@ namespace ArtCapture
             }
             try
             {
-                if (!Directory.Exists(text))
+                if (text.IndexOfAny(new[] { '*', '?' }) >= 0)
+                    return "路径无效：含有不能使用的字符。请改正或重新浏览，未写出文件。";
+                string path = Path.GetFullPath(text);
+                if (!Directory.Exists(path) && (File.Exists(path) || !Directory.Exists(Path.GetDirectoryName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)))))
                 {
                     return "目录不存在：" + text + "。请改正或重新浏览，未写出文件。";
                 }
-                full = Path.GetFullPath(text);
+                full = path;
                 return null;
             }
             catch (Exception ex)
@@ -366,7 +433,7 @@ namespace ArtCapture
                 return;
             }
             string prefix = FramePrefix(record);
-            using (var dialog = new ExportDialog(this, "保存第" + record.CardIndex.ToString() + "张卡第" + record.RoundNumber.ToString() + "轮", 246))
+            using (var dialog = new ExportDialog(this, "保存第" + record.CardIndex.ToString() + "张卡第" + record.RoundNumber.ToString() + "轮", 270))
             {
                 Label rule = new Label();
                 rule.Location = new Point(dialog.Px(16), dialog.Px(12));
@@ -377,7 +444,8 @@ namespace ArtCapture
                 dirCaption.Location = new Point(dialog.Px(16), dialog.Px(56));
                 dirCaption.AutoSize = true;
                 ExportPathBox dirBox = new ExportPathBox();
-                dirBox.Text=lastExportDirectory;
+                dirBox.Name = "exportDirectory";
+                dirBox.Text = InitialDatedDirectory();
                 dirBox.AccessibleName = "导出目录输入";
                 dirBox.Location = new Point(dialog.Px(16), dialog.Px(77));
                 dirBox.Width = dialog.Px(500);
@@ -385,32 +453,33 @@ namespace ArtCapture
                 browse.Text = "浏览";
                 browse.Location = new Point(dialog.Px(528), dirBox.Top);
                 browse.Width = dialog.Px(96);
+                var useDateFolder = DateFolderOption(dialog, 105);
                 browse.Click += delegate
                 {
                     string picked = BrowseDirectory(dialog);
                     if (!string.IsNullOrEmpty(picked))
                     {
-                        dirBox.Text = picked;
-                        dirBox.LastSet = picked;
+                        dirBox.Text = useDateFolder.Checked ? ResolveDatedDirectory(picked, DateTime.Now) : picked;
+                        dirBox.LastSet = dirBox.Text;
                     }
                 };
                 Label fileCaption = new Label();
                 fileCaption.Text = "文件名";
-                fileCaption.Location = new Point(dialog.Px(16), dialog.Px(107));
+                fileCaption.Location = new Point(dialog.Px(16), dialog.Px(131));
                 fileCaption.AutoSize = true;
                 TextBox fileBox = new TextBox();
                 fileBox.AccessibleName = "导出文件名输入";
-                fileBox.Location = new Point(dialog.Px(16), dialog.Px(128));
+                fileBox.Location = new Point(dialog.Px(16), dialog.Px(152));
                 fileBox.Width = dialog.Px(608);
                 fileBox.Text = prefix + ".csv";
                 Label feedback = new Label();
                 feedback.Name = "saveFeedback";
-                feedback.Location = new Point(dialog.Px(16), dialog.Px(159));
+                feedback.Location = new Point(dialog.Px(16), dialog.Px(183));
                 feedback.Size = new Size(dialog.Px(608), dialog.Px(40));
-                feedback.Text = "将保存为 " + prefix + ".csv";
+                BindDateFolderPreview(dirBox, useDateFolder, feedback);
                 Button ok = new ModernButton();
                 ok.Text = "确定";
-                ok.Location = new Point(dialog.Px(448), dialog.Px(204));
+                ok.Location = new Point(dialog.Px(448), dialog.Px(228));
                 ok.Size = new Size(dialog.Px(80), dialog.Px(28));
                 Button cancel = new ModernButton();
                 cancel.Text = "取消";
@@ -420,6 +489,7 @@ namespace ArtCapture
                 dialog.Controls.Add(rule);
                 dialog.Controls.Add(dirCaption);
                 dialog.Controls.Add(dirBox);
+                dialog.Controls.Add(useDateFolder);
                 dialog.Controls.Add(browse);
                 dialog.Controls.Add(fileCaption);
                 dialog.Controls.Add(fileBox);
@@ -462,7 +532,7 @@ namespace ArtCapture
                         return;
                     }
                     feedback.ForeColor = UiTheme.Current.TextSecondary;
-                    feedback.Text = "将保存为 " + target;
+                    feedback.Text = (Directory.Exists(fullDir) ? "将保存为 " : "将创建并保存到 ") + target;
                     writing = true;
                     activeExports++;
                     ok.Enabled = cancel.Enabled = browse.Enabled = dirBox.Enabled = fileBox.Enabled = false;
@@ -470,6 +540,9 @@ namespace ArtCapture
                     {
                         string error = await Task.Run(delegate
                         {
+                            try { Directory.CreateDirectory(fullDir); }
+                            catch (IOException ex) { return "无法创建保存目录：" + ex.Message; }
+                            catch (UnauthorizedAccessException ex) { return "无法创建保存目录：" + ex.Message; }
                             string detail;
                             return CsvExport.TryWriteFile(record, target, totalAcquisitions, out detail) ? null : detail;
                         });
@@ -514,13 +587,14 @@ namespace ArtCapture
             try
             {
                 string status=await Task.Run(delegate {
+                    Directory.CreateDirectory(directory);
                     if (source == "自动保存" && records.Exists(r => File.Exists(Path.Combine(directory, CsvExport.FileName(r)))))
                         directory = Directory.CreateDirectory(Path.Combine(directory, "本轮-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6))).FullName;
                     return WriteRecords(records, directory, source, totalAcquisitions);
                 });
                 if (!status.StartsWith(source + "导出 0 个文件。", StringComparison.Ordinal))
                     SetExportDirectory(directory, source != "自动保存" || !session.Simulated);
-                actionNote.Text=status;
+                actionNote.Text = source == "自动保存" ? status + " 保存目录：" + directory : status;
             }
             catch (Exception ex) { actionNote.Text = source + "导出失败：" + ex.Message; }
             finally
@@ -726,7 +800,6 @@ namespace ArtCapture
             bool editable = !AcquisitionSettingsLocked && offlineRecords == null;
             if (openCsv != null) openCsv.Enabled = !AcquisitionSettingsLocked && !detectingCards;
             if (autoSaveCsv != null) autoSaveCsv.Enabled = offlineRecords == null && !loadingCsv;
-            if (!editable) EndChannelBrush();
             foreach (CardRow row in rows) row.SetParticipationEditable(editable && !detectingCards);
             if (modeCombo.Enabled != editable)
             {
@@ -735,7 +808,13 @@ namespace ArtCapture
                     row.ApplyMode(modeCombo.SelectedIndex, SelectedTargetRowIndex);
             }
             targetCombo.Enabled = editable && modeCombo.SelectedIndex != 0 && targetCombo.Items.Count > 0;
-            if (commonPanel != null) commonPanel.Enabled = editable;
+            if (commonPanel != null)
+            {
+                commonPanel.Enabled = editable;
+                toolbarTips.SetToolTip(commonPanel, rounds.CanEndWait
+                    ? "本轮仍在等待触发，请先点「结束等待」即可修改通道与参数。"
+                    : AcquisitionChannels.Requirement);
+            }
             if (presetButton != null) presetButton.Enabled = editable && !detectingCards;
             if (sampleRateUnit != null) sampleRateUnit.Enabled = editable;
             RefreshSamplingSummary();
@@ -795,7 +874,7 @@ namespace ArtCapture
             int hz = CurrentSampleRateHertz();
             if (hz < RoundController.MinimumRateHz || hz > RoundController.MaximumRateHz) return false;
             int channelsUsed = CheckedChannelCount();
-            return participants > 0 && channelsUsed > 0 &&
+            return participants > 0 && AcquisitionChannels.IsValidMask(CheckedChannelMask()) &&
                 (long)totalPoints.Value * participants * channelsUsed <= RoundController.MaximumRoundCells;
         }
 
@@ -815,6 +894,11 @@ namespace ArtCapture
         FrozenRound TryFreeze(out string error)
         {
             error = null;
+            if (!AcquisitionChannels.IsValidMask(CheckedChannelMask()))
+            {
+                error = AcquisitionChannels.Requirement;
+                return null;
+            }
             if (!SettingsAllowStart())
             {
                 error = "请选择就绪的参与卡和通道，并检查目标卡、采样点数 N 和预触发点数 P。";
@@ -833,6 +917,11 @@ namespace ArtCapture
                 {
                     round.Channels.Add(i);
                 }
+            }
+            if (!AcquisitionChannels.IsValidChannelList(round.Channels))
+            {
+                error = AcquisitionChannels.Requirement;
+                return null;
             }
             foreach (CardRow row in RoundParticipants()) round.Cards.Add(row.CaptureCard());
             if (mode == 1 || mode == 2) round.MasterIndex = SelectedTargetRow().Index;

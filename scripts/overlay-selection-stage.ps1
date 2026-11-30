@@ -181,31 +181,36 @@ function Test-BulkSelection([int]$other) {
     try {
         $p = $menu.Items['overlayChannelCard1']
         $p.Select(); $p.ShowDropDown(); Pump
-        Assert-CardChecks $menu 1 @(0,2) @(0,2)
+        Assert-CardChecks $menu 1 @(0,1,2,3) @(0,1,2,3)
         $p.DropDownItems['overlayCard1HideAll'].PerformClick(); Pump
         if (!$p.DropDown.Visible) { throw '隐藏该卡后子菜单被关闭' }
-        Assert-CardChecks $menu 1 @() @(0,2)
-        Assert-CardChecks $menu $other @(2) @(0,2)
+        Assert-CardChecks $menu 1 @() @(0,1,2,3)
+        Assert-CardChecks $menu $other @(1,2,3) @(0,1,2,3)
         if ($overlay.Snapshot().Traces.Record.CardIndex -contains 1) { throw '隐藏该卡后仍绘制卡1' }
         $p.DropDownItems['overlayCard1ShowAll'].PerformClick(); Pump
-        Assert-CardChecks $menu 1 @(0,2) @(0,2)
+        Assert-CardChecks $menu 1 @(0,1,2,3) @(0,1,2,3)
         $p.DropDownItems['overlayCard1CH2'].PerformClick(); Pump
-        Assert-CardChecks $menu 1 @(0) @(0,2)
+        Assert-CardChecks $menu 1 @(0,1,3) @(0,1,2,3)
         $p.HideDropDown()
         $menu.Items['overlayShowAllChannels'].PerformClick(); Pump
-        foreach ($card in 1..$other) { Assert-CardChecks $menu $card @(0,2) @(0,2) }
-        if ($overlay.Snapshot().Traces.Count -ne 2*$other) { throw '全部卡显示所有通道后曲线数量不符' }
+        foreach ($card in 1..$other) { Assert-CardChecks $menu $card @(0,1,2,3) @(0,1,2,3) }
+        if ($overlay.Snapshot().Traces.Count -ne 4*$other) { throw '全部卡显示所有通道后曲线数量不符' }
     } finally { $menu.Close(); Pump }
     Choose-Channel 2
     $menu = Open-ChannelPicker
     try {
         $menu.Items['overlayOnlyChannel'].PerformClick(); Pump
-        foreach ($card in 1..$other) { Assert-CardChecks $menu $card @(2) @(0,2) }
+        foreach ($card in 1..$other) { Assert-CardChecks $menu $card @(2) @(0,1,2,3) }
         Assert-Traces 2 @(1..$other)
         $menu.Items['overlayShowAllChannels'].PerformClick(); Pump
     } finally { $menu.Close(); Pump }
     Click 'overlayVisibleChannels'
     Toggle-OverlayChannel $other 0 $true
+    # The live round acquired four SDK channels. Select the sparse pair for mixed-view cases.
+    foreach ($card in 1..$other) {
+        Toggle-OverlayChannel $card 1 $true
+        Toggle-OverlayChannel $card 3 $true
+    }
 }
 
 function Find-HorizontalTrace([Drawing.Bitmap]$bitmap, [Drawing.Color]$color) {

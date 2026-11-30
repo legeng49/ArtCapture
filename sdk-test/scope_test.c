@@ -181,7 +181,9 @@ EXPORT int ArtScope_FetchVoltage(void* handle, double timeout, unsigned int numS
     (void)timeout;
     if (!task || !buffer || !info) return -1;
     if (name_has(task->name, "FAILFETCH")) return -1;
-    if (name_has(task->name, "RETRY_FETCH") && ++task->fetchAttempts <= 2) return -200299;
+    if (name_has(task->name, "READBACK_STALL")) return -200299;
+    if ((name_has(task->name, "RETRY_FETCH") || name_has(task->name, "READBACK_RETRY_OK")) &&
+        ++task->fetchAttempts <= 2) return -200299;
     if (name_has(task->name, "DMA")) {
         unsigned int expected;
         if (ArtScope_ActualRecordLength(handle, &expected) < 0 || numSamples != expected) return -9101;
@@ -196,6 +198,12 @@ EXPORT int ArtScope_FetchVoltage(void* handle, double timeout, unsigned int numS
     for (c = 0; c < (unsigned int)task->channels; c++) {
         for (i = 0; i < numSamples; i++) {
             double value = name_has(task->name, "ZERO") ? 0.0 : ((c == 0 ? 125.0 : -40.0) + (double)i);
+            if (c == 1 && i == 2) {
+                unsigned long long nonfinite = 0;
+                if (name_has(task->name, "NAN_VOLTAGE")) nonfinite = 0x7ff8000000000000ULL;
+                if (name_has(task->name, "INF_VOLTAGE")) nonfinite = 0x7ff0000000000000ULL;
+                if (nonfinite) memcpy(&value, &nonfinite, sizeof(value));
+            }
             buffer[i * task->channels + c] = value;
         }
     }
@@ -205,6 +213,7 @@ EXPORT int ArtScope_FetchVoltage(void* handle, double timeout, unsigned int numS
     task->fetched = 1;
     info->triggerMode = 0;
     info->avail = numSamples;
+    if (name_has(task->name, "READBACK_RETRY_OK") && task->fetchAttempts != 3) return -1;
     return name_has(task->name, "POSITIVE_FETCH") ? 1 : 0;
 }
 

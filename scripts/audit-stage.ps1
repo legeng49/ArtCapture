@@ -47,7 +47,7 @@ try {
     $write = $assembly.GetType('ArtCapture.CsvExport').GetMethod('TryWriteFile',$signature)
     if (-not $write.Invoke($null,$writeArgs)) { throw $writeArgs[3] }
     $lines = [IO.File]::ReadAllLines($targetFile)
-    $expected = @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH2(mV)','0,125,-40','1,126,-39','2,127,-38','3,128,-37')
+    $expected = @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)','0,125,-40,-40,-40','1,126,-39,-39,-39','2,127,-38,-38,-38','3,128,-37,-37,-37')
     if (($lines -join '|') -ne ($expected -join '|')) { throw "交错缓冲至 CSV 错列 $lines" }
     if ([IO.File]::ReadAllText("$targetFile.partial") -ne '保留') { throw '覆盖了其他临时文件' }
     # Call the production exporter twice at the same destination using real worker threads.

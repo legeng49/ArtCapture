@@ -28,13 +28,57 @@ $captureReports = @(Get-ChildItem -LiteralPath $captureFolder -Filter 'capture-*
 $complete = @($captureReports | Where-Object { $_ -match 'resource=COMPLETE_ONLY\b' })
 if ($captureReports -match '\battempt=') { Fail '采集诊断日志仍写入采集序号' }
 if ($complete.Count -ne 1) { Fail '本次有限采集缺少独立诊断文件' }
-foreach ($expected in 'ArtScope_init code=0','ArtScope_ConfigureHorizontalTiming','ArtScope_StartAcquisition code=0','ArtScope_AcquisitionStatus code=0 enable=1 trigger=0 complete=1','ArtScope_ActualRecordLength','ArtScope_FetchVoltage code=0','ArtScope_Close code=0','result card=1 OK') {
+foreach ($expected in 'ArtScope_init code=0','ArtScope_ConfigureHorizontalTiming','ArtScope_StartAcquisition code=0','ArtScope_AcquisitionStatus code=0 enable=1 trigger=0 complete=1','ArtScope_ActualRecordLength','ArtScope_FetchVoltage code=0','ArtScope_Close code=0','fetch summary ch0=[125..128] ch1=[-40..-37] ch2=[-40..-37] ch3=[-40..-37] mV','result card=1 OK') {
     if (!$complete[0].Contains($expected)) { Fail "有限采集诊断缺少 $expected" }
 }
+$short = @($captureReports | Where-Object { $_ -match 'resource=SHORT\b' })
+$detail = 'reject fetch mismatch expectedSamples=4 actualSamples=3 expectedChannels=4 actualChannels=4'
+if ($short.Count -ne 1 -or !$short[0].Contains($detail)) { Fail '短读诊断缺少实得与预期样本/通道数' }
+Write-Output ($complete[0] -split "\r?\n" | Where-Object { $_ -match 'fetch summary' })
+Write-Output $detail
 $waiting = @($captureReports | Where-Object { $_ -match 'resource=NOTRIG\b' })
 if ($waiting.Count -ne 1 -or !$waiting[0].Contains('result card=1 未触发') -or
     [regex]::Matches($waiting[0],'ArtScope_AcquisitionStatus').Count -ne 1 -or $waiting[0].Contains('ArtScope_FetchVoltage')) {
     Fail '无触发时的诊断或重复状态去重不正确'
+}
+foreach ($scenario in 'READBACK_STALL','READBACK_RETRY_OK','READBACK_CANCEL','NAN_VOLTAGE','INF_VOLTAGE') {
+    if (!$text.Contains("$scenario OK")) { Fail "缺少 $scenario SDK 自测通过记录" }
+}
+foreach ($scenario in 'READBACK_STALL','READBACK_RETRY_OK','NAN_VOLTAGE','INF_VOLTAGE') {
+    $reportLines = @($captureReports | Where-Object { $_ -match "\bresource=$scenario\b" })
+    if ($reportLines.Count -ne 1) { Fail "$scenario 应有一份独立的采集诊断" }
+    $body = $reportLines[0]
+    $started = [regex]::Match($body, 'handle=(\d+) ArtScope_StartAcquisition code=0')
+    if (!$started.Success) { Fail "$scenario 缺少启动记录" }
+    $handle = $started.Groups[1].Value
+    $release = -1
+    foreach ($api in 'StopAcquisition','ReleaseAcquisition','Close') {
+        $index = $body.IndexOf("handle=$handle ArtScope_$api code=0")
+        if ($index -le $release) { Fail "$scenario 缺少有序的 $api 释放记录" }
+        $release = $index
+    }
+    switch ($scenario) {
+        'READBACK_STALL' {
+            $m = [regex]::Match($body, 'readback timeout card=1 hits=(\d+) elapsedMs=(\d+) limitMs=161')
+            $healthy = [regex]::Match($body, 'handle=(\d+) ArtScope_init code=0 resource=PXI1Slot2')
+            $healthyFetch = $body.IndexOf("handle=$($healthy.Groups[1].Value) ArtScope_FetchVoltage code=0")
+            if (!$m.Success -or !$healthy.Success -or $healthyFetch -lt 0 -or $healthyFetch -ge $m.Index -or [int]$m.Groups[1].Value -lt 2 -or [int]$m.Groups[2].Value -lt 161 -or
+                !$body.Contains('readback final status card=1 triggered=True') -or
+                !$body.Contains('result card=1 已触发但读回超时（SDK -200299') -or !$body.Contains('result card=2 OK')) {
+                Fail 'READBACK_STALL 未记录超时、最终状态或其余卡成功'
+            }
+        }
+        'READBACK_RETRY_OK' {
+            if (!$body.Contains('ArtScope_FetchVoltage code=-200299') -or !$body.Contains('result card=1 OK') -or
+                $body.Contains('readback timeout')) { Fail 'READBACK_RETRY_OK 数据未正常恢复' }
+        }
+        default {
+            if (!$body.Contains('ArtScope_FetchVoltage code=0') -or
+                !$body.Contains('reject fetch non-finite voltage ch1 sample=2 bufferSample=2') -or
+                !$body.Contains('result card=1 ArtScope_FetchVoltage (SDK -1)')) { Fail "$scenario 缺少拒收证据" }
+        }
+    }
+    Write-Output "$scenario 首卡 Stop/Release/Close 顺序与诊断通过"
 }
 Write-Output '真实采集路径的成功、等待超时与后台读线程诊断均通过'
 

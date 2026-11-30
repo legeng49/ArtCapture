@@ -119,7 +119,7 @@ namespace ArtCapture
                 message = "本轮 " + cells.ToString(CultureInfo.InvariantCulture) + " 点（" + level + "，上限 20000000）。";
                 ink = cells >= RoundController.MaximumRoundCells ? theme.Danger : theme.Warning;
             }
-            else message = "公共参数应用于本轮所有参与卡。";
+            else message = rounds.CanEndWait ? "等待触发时，点「结束等待」后可修改通道与参数。" : "公共参数应用于本轮所有参与卡。";
             string summary = message + "量程用 V，触发阈值用 mV。";
             if (limitLabel.Text != summary)
             {

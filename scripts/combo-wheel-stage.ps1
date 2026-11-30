@@ -93,6 +93,10 @@ try {
     Event $edge OnMouseLeave
 
     $form.Controls.Find('channel2',$true)[0].Checked=$true
+    if ((($form.Controls.Find('channel0',$true)[0].Checked) -and $form.Controls.Find('channel1',$true)[0].Checked -and
+        $form.Controls.Find('channel3',$true)[0].Checked -and !$form.Controls.Find('channel4',$true)[0].Checked) -ne $true) {
+        throw 'CH2 did not select the four-channel SDK mode'
+    }
     (Field $form startButton).PerformClick()
     $rounds=Field $form rounds
     Check ($rounds.CanEndWait -and !$mode.Enabled -and !$unit.Enabled) '未进入采集设置锁定'

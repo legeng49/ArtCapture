@@ -207,10 +207,50 @@ namespace ArtCapture
             return false;
         }
 
+        readonly Dictionary<string, int> deviceInversions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        sealed class PreviewPolarity { internal int Mask; }
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewPolarity> offlineInversions =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewPolarity>();
+
+        int DeviceInversions(string deviceId)
+        {
+            int mask;
+            return deviceId != null && deviceInversions.TryGetValue(deviceId, out mask) ? mask : 0;
+        }
+
+        int RecordInversions(StoredRecord record)
+        {
+            PreviewPolarity value;
+            if (offlineRecords == null) return DeviceInversions(record.DeviceId);
+            return offlineInversions.TryGetValue(record, out value) ? value.Mask : 0;
+        }
+
+        void SetRecordInversions(WaveFrame frame, int mask)
+        {
+            var record = frame.ShownRecord;
+            if (record == null) return;
+            if (offlineRecords == null) deviceInversions[record.DeviceId] = mask;
+            else offlineInversions.GetValue(record, item => new PreviewPolarity()).Mask = mask;
+            frame.SetInvertedChannels(mask);
+            overlay.InvalidateInversion();
+            UpdateComparison();
+            if (referenceA.HasValue && frame.IsReadoutSource)
+                SetDeltaText("卡" + record.CardIndex + " A→B  " + frame.Difference(referenceA.Value, frame.ReadoutIndex));
+            if (frame.IsReadoutSource) ShowMultiReadValues(frame, frame.ReadoutIndex);
+        }
+
         void BuildCompare()
         {
             compareBar.Font=UiTheme.ToolSmall;
             compareBar.Paint+=delegate(object sender,PaintEventArgs e){using(var p=new Pen(UiTheme.Current.Divider))e.Graphics.DrawLine(p,0,compareBar.Height-1,compareBar.Width,compareBar.Height-1);};
+            overlay.ResolveInversions = RecordInversions;
+            overlay.InversionRequested += delegate(StoredRecord record, int channel, bool inverted)
+            {
+                WaveFrame frame;
+                if (!waveFrames.TryGetValue(record.DeviceId, out frame) || frame.ShownRecord != record) return;
+                int mask = inverted ? frame.InvertedMask | (1 << channel) : frame.InvertedMask & ~(1 << channel);
+                SetRecordInversions(frame, mask);
+            };
             overlay.ReferenceChanged += delegate(int? index) { SetReference(index); };
             overlay.ChannelVisibilityRequested += delegate(StoredRecord record, int channel, bool visible)
             {
@@ -317,6 +357,8 @@ namespace ArtCapture
 
         void BindFrame(WaveFrame frame)
         {
+            frame.ResolveInversions = RecordInversions;
+            frame.InversionsChanged += SetRecordInversions;
             frame.AnalysisRequested += OpenAnalysis;
             frame.EnhancedOverlay = true;
             frame.ViewRangeChanged += delegate (WaveFrame source, int a, int b)
@@ -368,11 +410,12 @@ namespace ArtCapture
                 foreach (int ch in f.ShownRecord.Channels)
                 {
                     var t = new AnalysisTrace { Record = f.ShownRecord, Channel = ch, ViewFirst = f.First, ViewLast = f.Last };
+                    if (f.IsInverted(ch)) t.InvertForAnalysis();
                     tracks.Add(t);
                     if (f == source && ch == f.AnalysisChannel) initial = t;
                 }
             if (tracks.Count == 0) return;
-            analysis = new AnalysisView(tracks, initial ?? tracks.FirstOrDefault(t => source != null && t.Record == source.ShownRecord) ?? tracks[0]);
+            analysis = new AnalysisView(tracks, initial ?? tracks.FirstOrDefault(t => source != null && t.Record == source.ShownRecord) ?? tracks[0], RememberAcquisition);
             analysis.CloseRequested += CloseAnalysis;
             workspace.Controls.Add(analysis);
             analysis.BringToFront();
@@ -440,7 +483,7 @@ namespace ArtCapture
             {
                 double value = source.SampleAt(channel, index);
                 string units = compact ? "" : " mV";
-                string entry = "CH" + channel + " " + WaveFrame.FormatMv(value) + units;
+                string entry = source.ChannelCaption(channel) + " " + WaveFrame.FormatMv(value) + units;
                 if (reference.HasValue)
                     entry += "  ΔV " + WaveFrame.FormatMv(value - source.SampleAt(channel, reference.Value)) + units;
                 entries.Add(entry);

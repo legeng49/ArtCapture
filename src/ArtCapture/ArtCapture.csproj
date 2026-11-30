@@ -135,6 +135,7 @@
     <Compile Include="MainForm.Presets.cs" />
     <Compile Include="MainForm.Sampling.cs" />
     <Compile Include="MainForm.Workflow.cs" />
+    <Compile Include="DiagnosticBundle.cs" />
     <Compile Include="SdkBackend.cs" />
     <Compile Include="SdkSelfTest.cs" Condition="'$(Configuration)' == 'SelfTest'" />
     <Compile Include="HardwareRound.cs" />
@@ -148,6 +149,8 @@
     <Compile Include="WaveFrame.cs" />
     <Compile Include="MainForm.Layout.cs" />
     <Compile Include="MainForm.cs" />
+    <Compile Include="MainForm.CardRow.cs" />
+    <Compile Include="MainForm.CardDrag.cs" />
     <Compile Include="MainForm.Acquisition.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

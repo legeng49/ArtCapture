@@ -14,8 +14,17 @@ namespace ArtCapture
     {
         public StoredRecord Record;
         public int Channel, ViewFirst, ViewLast;
-        public double[] Data { get { return Record.Samples[Record.Channels.IndexOf(Channel)]; } }
-        public string Name { get { return "卡" + Record.CardIndex + "·CH" + Channel; } }
+        double[] invertedData;
+        public double[] Data { get { return invertedData ?? Record.Samples[Record.Channels.IndexOf(Channel)]; } }
+        internal string ChannelCaption { get { return WaveTrace.ChannelCaption(Channel, invertedData != null); } }
+        internal void InvertForAnalysis()
+        {
+            if (invertedData != null) return;
+            var raw = Data;
+            invertedData = new double[raw.Length];
+            for (int i = 0; i < raw.Length; i++) invertedData[i] = -raw[i];
+        }
+        public string Name { get { return "卡" + Record.CardIndex + "·" + ChannelCaption; } }
     }
     sealed class AnalysisOptions
     {

@@ -161,7 +161,7 @@ try{
             [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$zip)
             [IO.File]::WriteAllText("$server\SHA256SUMS.txt",(Get-FileHash $zip).Hash+"  "+$pkg)
         }
-        $prior=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($app)).GetType('ArtCapture.GitHubUpdater')
+        $prior=[Reflection.Assembly]::LoadFile($app).GetType('ArtCapture.GitHubUpdater')
         $release=$prior.GetMethod('Check',$flags).Invoke($null,@())
         if (!$release -or $release.Version -ne $v) { throw '旧版未发现真实安装包' }
         $staged=$prior.GetMethod('Stage',$flags).Invoke($null,@($release,$root))

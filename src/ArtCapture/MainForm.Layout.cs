@@ -109,6 +109,7 @@ namespace ArtCapture
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.Escape && draggedCard != null) { CancelCardDrag(); return true; }
             if (analysis != null)
             {
                 if ((keyData == Keys.Left || keyData == Keys.Right) && analysis.TimePlot.ContainsFocus &&
@@ -151,6 +152,8 @@ namespace ArtCapture
 
         protected override void OnResizeBegin(EventArgs e)
         {
+            CancelCardDrag();
+            StopCardAnimation();
             base.OnResizeBegin(e);
             foreach (WaveFrame frame in waveFrames.Values) frame.SetResizing(true);
         }
@@ -182,6 +185,20 @@ namespace ArtCapture
             return flow.GetPreferredSize(new Size(width, 0)).Height + 2;
         }
 
+        void EditSettingsFull()
+        {
+            editingSettingsFull = true;
+            LayoutWorkBody();
+            workScroll.AutoScrollPosition = Point.Empty;
+        }
+
+        void ReturnToWaveSettings()
+        {
+            editingSettingsFull = false;
+            showSidebar = false;
+            LayoutWorkBody();
+        }
+
         void LayoutWorkBody()
         {
             if (arranging || workspace == null || plotHost == null || workspace.ClientSize.Width <= 12) return;
@@ -193,6 +210,8 @@ namespace ArtCapture
                 int height = Math.Max(1, workspace.ClientSize.Height - 2 * pad);
                 if (analysis != null)
                 {
+                    editSettingsButton.Visible = false;
+                    LayoutStatusButtons(Px(8), detailsButton.Top);
                     foreach (Control c in new Control[]{workScroll,sidebarDivider,plotScroll,overlay,compareBar,multiReadPanel,detailsPanel})
                         if (c != null) c.Visible = false;
                     return;
@@ -202,8 +221,9 @@ namespace ArtCapture
                 }
                 bool results = waveFrames.Count > 0;
                 bool sidebar = !results || (showSidebar ?? (width >= Px(1220) || (width >= Px(920) && height >= Px(790))));
+                if (editingSettingsFull) sidebar = true;
                 if (offlineRecords != null) sidebar = false;
-                bool plots = results && (!sidebar || width >= Px(790));
+                bool plots = !editingSettingsFull && results && (!sidebar || width >= Px(790));
                 int sidebarWidth = manualSidebarWidth.HasValue ? Px(manualSidebarWidth.Value) :
                     Math.Min(Px(346), Math.Max(Px(326), width / 5));
                 sidebarWidth = ClampSidebarWidth(sidebarWidth, width);
@@ -214,6 +234,11 @@ namespace ArtCapture
                 settingsButton.Enabled = results;
                 settingsButton.Text = !results ? "采集设置" : sidebar ? (plots ? "收起设置" : "查看波形") : "展开设置";
                 if (offlineRecords != null) settingsButton.Text = "返回采集";
+                bool editAvailable = plots && offlineRecords == null;
+                editSettingsButton.Visible = editAvailable;
+                editSettingsButton.Enabled = editAvailable;
+                LayoutStatusButtons(Px(8), detailsButton.Top);
+                returnToWavesButton.Visible = editingSettingsFull && offlineRecords == null;
                 workScroll.Visible = sidebar;
                 plotScroll.Visible = plots && !overlayMode;
                 overlay.Visible=plots && overlayMode;compareBar.Visible=plots;
@@ -269,7 +294,13 @@ namespace ArtCapture
             else
                 controlBoardLabel.SetBounds(inset, bannerBody.Bottom + 1, textWidth, controlBoardLabel.GetPreferredSize(new Size(textWidth, 0)).Height);
             banner.Height = (boardBesideTitle || !controlBoardLabel.Visible ? bannerBody.Bottom : controlBoardLabel.Bottom) + banner.Padding.Bottom;
-            bool hasPlots = waveFrames.Count > 0;
+            if (editingSettingsFull && offlineRecords == null)
+            {
+                int widthNeeded = TextRenderer.MeasureText(returnToWavesButton.Text, returnToWavesButton.Font).Width + Px(16);
+                returnToWavesButton.SetBounds(inset, banner.Height, widthNeeded, Px(27));
+                banner.Height = returnToWavesButton.Bottom + banner.Padding.Bottom;
+            }
+            bool hasPlots = waveFrames.Count > 0 && !editingSettingsFull;
             banner.Top = 0;
             bool sidebar = width < Px(520);
             bool compactHint = sidebar && (plotScroll.Visible || overlay.Visible);

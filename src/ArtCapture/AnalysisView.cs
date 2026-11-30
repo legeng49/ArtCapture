@@ -40,10 +40,60 @@ namespace ArtCapture
         struct ViewPreferences
         {
             internal bool Welch,RemoveMean,Floor,PreNoise,Linear,LogX,ShowTimeAxis;
-            internal int Window;
+            internal int Window, StftSize, BurstOrigin, BurstMaxWindow;
             internal static ViewPreferences Defaults {get{return new ViewPreferences{Welch=true,RemoveMean=true,Floor=true};}}
         }
+        const string AnalysisPreferencesKey = @"Software\ArtCapture\Analysis";
+        readonly bool persistPreferences;
         static ViewPreferences preferences=ViewPreferences.Defaults;
+
+        void LoadPreferences()
+        {
+            preferences = ViewPreferences.Defaults;
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(AnalysisPreferencesKey))
+                {
+                    if (key == null) return;
+                    Func<string, int, int, int> read = (name, fallback, maximum) => {
+                        var value = key.GetValue(name);
+                        return value is int && (int)value >= 0 && (int)value <= maximum ? (int)value : fallback;
+                    };
+                    preferences = new ViewPreferences {
+                        Welch = read("Welch", 1, 1) == 1, RemoveMean = read("RemoveMean", 1, 1) == 1,
+                        Floor = read("Floor", 1, 1) == 1, PreNoise = read("PreNoise", 0, 1) == 1,
+                        Linear = read("Linear", 0, 1) == 1, LogX = read("LogX", 0, 1) == 1,
+                        ShowTimeAxis = read("ShowTimeAxis", 0, 1) == 1, Window = read("Window", 0, 2),
+                        StftSize = read("StftSize", 0, 7), BurstOrigin = read("BurstOrigin", 0, 2),
+                        BurstMaxWindow = read("BurstMaxWindow", 0, 4)
+                    };
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+        }
+
+        internal void SavePreferences()
+        {
+            if (!persistPreferences || Environment.GetEnvironmentVariable("ARTCAPTURE_NO_PREFS") == "1") return;
+            var values = new Dictionary<string, int> {
+                { "Welch", preferences.Welch ? 1 : 0 }, { "Window", preferences.Window },
+                { "RemoveMean", preferences.RemoveMean ? 1 : 0 }, { "Floor", preferences.Floor ? 1 : 0 },
+                { "PreNoise", preferences.PreNoise ? 1 : 0 }, { "Linear", preferences.Linear ? 1 : 0 },
+                { "LogX", preferences.LogX ? 1 : 0 }, { "ShowTimeAxis", preferences.ShowTimeAxis ? 1 : 0 },
+                { "StftSize", preferences.StftSize }, { "BurstOrigin", preferences.BurstOrigin },
+                { "BurstMaxWindow", preferences.BurstMaxWindow }
+            };
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(AnalysisPreferencesKey))
+                    foreach (var value in values) key.SetValue(value.Key, value.Value);
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+        }
         internal static void ResetSessionPreferences(){preferences=ViewPreferences.Defaults;}
         ModernButton applyBandPass, enableDampedFit, showDampedFit, showFitResidual, copyFit;
         readonly Label fitSummary=new Label{AutoSize=true,Font=UiTheme.MonoCompact}, clipNotice=new Label{AutoSize=true,Font=UiTheme.Hint};
@@ -110,7 +160,11 @@ namespace ArtCapture
                 AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.DisplayedCells,EnableHeadersVisualStyles=false,Font=UiTheme.Hint,Dock=DockStyle.Fill};
         }
         static void Columns(DataGridView g,params string[] names){foreach(string name in names){var c=new DataGridViewTextBoxColumn{HeaderText=name,SortMode=DataGridViewColumnSortMode.NotSortable};g.Columns.Add(c);}}
-        internal AnalysisView(List<AnalysisTrace> all,AnalysisTrace primary){
+        internal AnalysisView(List<AnalysisTrace> all,AnalysisTrace primary) : this(all, primary, false) { }
+
+        internal AnalysisView(List<AnalysisTrace> all,AnalysisTrace primary,bool persist){
+            persistPreferences = persist && Environment.GetEnvironmentVariable("ARTCAPTURE_NO_PREFS") != "1";
+            if (persistPreferences) LoadPreferences();
             available=all;Primary=primary;selected.Add(primary);Name="analysisView";Dock=DockStyle.Fill;Font=UiTheme.Sidebar;
             Controls.AddRange(new Control[]{top,interval,status,shortcuts,bodyScroll});bodyScroll.Controls.Add(page);page.Controls.Add(columns);columns.Panel1.Controls.Add(left);left.Dock=DockStyle.Fill;
             columns.Panel2.Controls.Add(right);right.Dock=DockStyle.Fill;left.Controls.AddRange(new Control[]{kpis,plots});
@@ -238,7 +292,8 @@ namespace ArtCapture
             Combo(dummy,segment,"welchSize",78,"1024","2048","4096","8192","16384","32768","65536");segment.SelectedIndex=2;add("Welch 点数",segment);
             Combo(dummy,stftSize,"stftSize",76,"自动","256","512","1024","2048","4096","8192","16384");
             add("时频窗长",stftSize);stftSize.Enabled=SpectrumPlot.SpectrogramMode;
-            stftSize.SelectedIndexChanged+=delegate{Recalculate();};
+            stftSize.SelectedIndex = preferences.StftSize;
+            stftSize.SelectedIndexChanged+=delegate{preferences.StftSize=stftSize.SelectedIndex;Recalculate();};
             Toggle(settings,"analysisDetrend","去趋势",false,v=>{detrend=v;Recalculate();});
             Combo(dummy,filter,"analysisFilter",74,"关闭","低通","高通","带通","陷波");add("预览滤波",filter);
             Number(dummy,cut1,"cutLow",1,50000000,10000,76);var lowLabel=add("截止 Hz",cut1);
@@ -306,6 +361,10 @@ namespace ArtCapture
             var limitLabel=new FieldLabel{Text="定位上限",AutoSize=true,Font=UiTheme.Hint,Margin=new Padding(Px(4),Px(5),0,0)};
             location.Controls.Add(originLabel);Combo(location,burstOrigin,"burstOrigin",76,"全段","触发点","当前视野");
             location.Controls.Add(limitLabel);Combo(location,burstMaxWindow,"burstMaxWindow",72,"200 µs","1 ms","5 ms","20 ms","不限");
+            burstOrigin.SelectedIndex = preferences.BurstOrigin;
+            burstMaxWindow.SelectedIndex = preferences.BurstMaxWindow;
+            burstOrigin.SelectedIndexChanged += delegate { preferences.BurstOrigin = burstOrigin.SelectedIndex; };
+            burstMaxWindow.SelectedIndexChanged += delegate { preferences.BurstMaxWindow = burstMaxWindow.SelectedIndex; };
             UiTheme.BindField(burstOrigin,originLabel);UiTheme.BindField(burstMaxWindow,limitLabel);
             actions.Controls.Add(copyFit);fitPanel.Controls.AddRange(new Control[]{actions,location,fitSummary,clipNotice});pages[2].Controls.Add(fitPanel);stats.BringToFront();
             fitPanel.SizeChanged+=delegate{int w=Math.Max(Px(140),fitPanel.ClientSize.Width-Px(18));clipNotice.MaximumSize=fitSummary.MaximumSize=new Size(w,0);};
@@ -511,7 +570,7 @@ namespace ArtCapture
         }
         void ChannelMenu(){Menu(pick,m=>{
             foreach(var group in available.GroupBy(t=>t.Record)){var parent=new ToolStripMenuItem("第"+group.Key.CardIndex+"卡 · 第"+group.Key.RoundNumber+"轮");m.Items.Add(parent);
-                foreach(var t in group){var item=new ToolStripMenuItem("CH"+t.Channel){Checked=selected.Contains(t)};parent.DropDownItems.Add(item);
+                foreach(var t in group){var item=new ToolStripMenuItem(t.ChannelCaption){Checked=selected.Contains(t)};parent.DropDownItems.Add(item);
                     item.Click+=delegate{if(selected.Contains(t)){if(selected.Count==1)return;selected.Remove(t);if(Primary==t)Primary=available.First(selected.Contains);}else selected.Add(t);UpdateRangeInputs();Recalculate();};}}
             m.Items.Add(new ToolStripSeparator());m.Items.Add("当前卡全CH",null,delegate{SelectChannels(available.Where(t=>t.Record==Primary.Record));});
             m.Items.Add("全卡同CH叠加",null,delegate{SelectChannels(available.Where(t=>t.Channel==Primary.Channel));});
@@ -625,6 +684,7 @@ namespace ArtCapture
         protected override void Dispose(bool disposing)
         {
             if (disposing) {
+                SavePreferences();
                 UiTheme.ThemeChanged -= Restyle;
                 if (running != null) running.Cancel();
                 if (activeMenu != null) activeMenu.Dispose();

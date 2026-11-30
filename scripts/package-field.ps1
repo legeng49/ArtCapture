@@ -7,6 +7,13 @@ $stage=Join-Path ([IO.Path]::GetTempPath()) ('ArtCapture-FieldKit-'+[guid]::NewG
 New-Item -ItemType Directory -Path $stage | Out-Null
 $files='FieldCheck.ps1','ProbeRuntime.ps1','FieldCsv.cs','PackageWindow.cs','现场验收.cmd','现场试机步骤.md'
 foreach ($name in $files) { Copy-Item -LiteralPath (Join-Path "$root\field" $name) -Destination $stage }
+& (Join-Path $PSScriptRoot 'package-identity.ps1') -BuildOnly
+$identity=Join-Path $stage 'identity'
+[void][IO.Directory]::CreateDirectory($identity)
+foreach ($name in 'CheckIdentity.ps1','检测板卡.cmd','试机说明.txt') {
+    Copy-Item -LiteralPath (Join-Path "$root\field\identity" $name) -Destination $identity
+}
+Copy-Item -LiteralPath (Join-Path $root 'build\identity-tool\IdentityProbe.dll') -Destination $identity
 $appZip=Join-Path $dist 'ArtCapture-Win10-x64.zip'
 Expand-Archive -LiteralPath $appZip -DestinationPath (Join-Path $stage 'app-x64')
 $app=Get-Item -LiteralPath (Join-Path $stage 'app-x64\ArtCapture.exe')

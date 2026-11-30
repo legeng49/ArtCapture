@@ -239,7 +239,7 @@ namespace ArtCapture
                     foreach (int ch in channels)
                     {
                         double value = SampleAt(ch, cursorSample);
-                        string line = "CH" + ch + "  " + FormatMv(value) + " mV";
+                        string line = ChannelCaption(ch) + "  " + FormatMv(value) + " mV";
                         if (ReferenceA.HasValue)
                             line += "  ΔV " + FormatMv(value - SampleAt(ch, ReferenceA.Value)) + " mV";
                         lines.Add(line);
@@ -249,10 +249,10 @@ namespace ArtCapture
             }
             double mv = SampleAt(cursorChannel, cursorSample);
             if (linkedCursor)
-                return (ReferenceA.HasValue ? "ΔV " + FormatMv(mv - ReferenceVoltage) : FormatMv(mv)) + " mV";
+                return (IsInverted(cursorChannel) ? ChannelCaption(cursorChannel) + "  " : "") + (ReferenceA.HasValue ? "ΔV " + FormatMv(mv - ReferenceVoltage) : FormatMv(mv)) + " mV";
 
             string separator = compact ? " · " : "\n";
-            string info = "CH" + cursorChannel + "  #" + cursorSample + "  " + FormatMv(mv) + " mV";
+            string info = ChannelCaption(cursorChannel) + "  #" + cursorSample + "  " + FormatMv(mv) + " mV";
             if (record.SampleRateHertz > 0) info += separator + PlotView.Time(CursorSeconds(cursorSample));
             if (ReferenceA.HasValue) info += " · " + Difference(ReferenceA.Value, cursorSample);
             return info;
@@ -284,7 +284,7 @@ namespace ArtCapture
             string row = "#" + cursorSample + " mV";
             foreach (int ch in channels)
             {
-                string cell = "CH" + ch + " " + FormatMv(SampleAt(ch, cursorSample));
+                string cell = ChannelCaption(ch) + " " + FormatMv(SampleAt(ch, cursorSample));
                 string combined = row + "  " + cell;
                 if (g.MeasureString(combined, font).Width <= width) row = combined;
                 else
@@ -351,7 +351,7 @@ namespace ArtCapture
                     if (ChannelDrawn(i))
                     {
                         int ch = record.Channels[i];
-                        v.Traces.Add(new WaveTrace { Record = record, Data = record.Samples[i], Channel = ch, ColorIndex = ch, Label = "CH" + ch });
+                        v.Traces.Add(new WaveTrace { Record = record, Data = record.Samples[i], Channel = ch, ColorIndex = ch, Inverted = IsInverted(ch), Label = ChannelCaption(ch) });
                     }
 
             return v;

@@ -18,6 +18,7 @@ function Wait-For($check) {
 function Editors($form) {
     foreach ($name in 'modeCombo','targetCombo','sampleRate','sampleRateUnit','totalPoints','preTrigger','triggerWait','syncCards','linkCardEdits') { Field $form $name }
     foreach ($item in (Field $form channelBoxes)) { $item }
+    foreach ($item in (Field $form channelModes)) { $item }
     foreach ($button in (Field $form commonPanel).Controls) { if ($button -is [Windows.Forms.Button]) { $button } }
     foreach ($row in (Field $form rows)) {
         $row.Controls.Find(('participateCard'+$row.Index),$true)[0]

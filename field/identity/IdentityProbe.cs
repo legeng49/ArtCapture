@@ -52,6 +52,8 @@ namespace ArtCapture
                 close = Bind<Close>("ArtScope_Close");
                 readKey = Bind<GetTypeKey>("ArtScope_GetExtenedType");
                 readEep = Bind<GetEep>("ArtScope_GetDeviceEEPInfo");
+                // Presence only: this SDK export does not have a verified public signature.
+                Exports["ArtScope_GetDevInformation"] = GetProcAddress(module, "ArtScope_GetDevInformation") != IntPtr.Zero;
             }
             catch { Dispose(); throw; }
         }
