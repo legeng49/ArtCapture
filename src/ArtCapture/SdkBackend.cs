@@ -48,6 +48,8 @@ namespace ArtCapture
         int ConfigureTriggerSyncSrc(IntPtr handle, string syncSource);
         int ConfigureTriggerEdge(IntPtr handle, string source, double levelMillivolts, int slope);
         int ConfigureTriggerDigital(IntPtr handle, string source, int slope);
+        int ConfigureTriggerSoftware(IntPtr handle, int autoTrigger);
+        int SendSoftwareTrigger(IntPtr handle);
         int ConfigureClock(IntPtr handle, string clockSource, int masterExports);
         int InitiateAcquisition(IntPtr handle);
         int StartAcquisition(IntPtr handle);

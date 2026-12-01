@@ -37,7 +37,7 @@ namespace ArtCapture
             foreach (var card in Cards)
                 if (card == null || string.IsNullOrWhiteSpace(card.DeviceId) || !ids.Add(card.DeviceId) ||
                     card.InvertedChannels < 0 || card.InvertedChannels > 255 || card.Channel < 0 || card.Channel > 7 || Math.Abs(card.Threshold) > 1000000m ||
-                    (card.Source != "模拟边沿" && card.Source != "数字 PFI") ||
+                    (card.Source != "模拟边沿" && card.Source != "数字 PFI" && card.Source != "软件触发") ||
                     (card.Edge != "上升沿" && card.Edge != "下降沿"))
                     throw new InvalidDataException("方案中的采集卡设置无效。");
         }

@@ -78,7 +78,8 @@ namespace ArtCapture
                     var meta = (reader.ReadLine() ?? "").Split(',');
                     if (meta.Length != 2 && meta.Length != 4 && meta.Length != 6)
                         throw new InvalidDataException("首行轮次格式无效。");
-                    int card = Between(meta[0], "第", "张卡"), round = Between(meta[1], "第", "轮");
+                    string cardSuffix = meta[0].EndsWith("槽", StringComparison.Ordinal) ? "槽" : "张卡";
+                    int card = Between(meta[0], "第", cardSuffix), round = Between(meta[1], "第", "轮");
                     batch.ClaimCard(card);
                     if (meta.Length > 2 && (meta[meta.Length - 2] != "总采集轮次" || Positive(meta[meta.Length - 1]) < round))
                         throw new InvalidDataException("总采集轮次无效。");

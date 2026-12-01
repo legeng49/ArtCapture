@@ -226,6 +226,13 @@ namespace ArtCapture
             RebuildTargetCombo(target);
         }
 
+        void SetAllSoftwareTriggers()
+        {
+            if (!CanChangePreset || rows.Count == 0) return;
+            WithIndependentRows(delegate { foreach (CardRow row in rows) row.UseSoftwareTrigger(); });
+            actionNote.Text = "已将全部 " + rows.Count + " 张卡的触发源设为软件触发。";
+        }
+
         void CopyCardSettings(CardRow origin)
         {
             if (!CanChangePreset || rows.Count < 2) return;
@@ -260,12 +267,15 @@ namespace ArtCapture
 
             public void SetParticipation(bool included) { participation.Checked = included; }
 
+            public void UseSoftwareTrigger() { sourceBox.SelectedItem = "软件触发"; }
+
             void InstallCardMenu()
             {
                 var menu = new ContextMenuStrip();
                 menu.Items.Add("仅采集此卡", null, delegate { host.ChangeParticipation(this); }).Name = "onlyThisCard";
                 menu.Items.Add("全部卡参与采集", null, delegate { host.ChangeParticipation(null); }).Name = "participateAll";
                 menu.Items.Add("将本卡设置复制到其余兼容卡", null, delegate { host.CopyCardSettings(this); }).Name = "copyCardSettings";
+                menu.Items.Add("全部卡设为软件触发", null, delegate { host.SetAllSoftwareTriggers(); }).Name = "allSoftwareTrigger";
                 if (!host.session.Simulated)
                     menu.Items.Add("核对并登记面板槽号…", null, delegate { EditPanelSlot(); }).Name = "physicalSlot";
                 menu.Opening += delegate {

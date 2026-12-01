@@ -50,8 +50,8 @@ try {
             if ([PackageWindow]::CountCaption($p.MainWindowHandle,"已显示 $count 个波形图框") -ne 1) { throw "图框数量错误 $arch/$count" }
             foreach ($i in 1..$count) {
                 if ([PackageWindow]::CountCaption($p.MainWindowHandle,"第${i}张卡  第1轮") -ne 1) { throw "图框标题错误 $arch/$count/$i" }
-                $csv = [IO.File]::ReadAllLines((Join-Path $csvDir "第${i}张卡_第1轮.csv"))
-                if ($csv.Count -ne 34 -or $csv[0] -ne "第${i}张卡,第1轮,总采集轮次,1" -or $csv[1] -notmatch 'CH0\(mV\)' -or $csv[-1] -notmatch '^31,') { throw "CSV错误 $arch/$count/$i" }
+                $csv = [IO.File]::ReadAllLines((Join-Path $csvDir "第${i}槽_第1轮.csv"))
+                if ($csv.Count -ne 34 -or $csv[0] -ne "第${i}槽,第1轮,总采集轮次,1" -or $csv[1] -notmatch 'CH0\(mV\)' -or $csv[-1] -notmatch '^31,') { throw "CSV错误 $arch/$count/$i" }
             }
             Write-Output "$arch $count 卡：启动、采集、逐卡图框与 mV CSV 通过"
         } finally { if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }; $p.Dispose() }
@@ -62,4 +62,10 @@ try {
 }
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'field-csv-count-stage.ps1')
 if ($LASTEXITCODE -ne 0) { throw '现场工具 CSV 轮次兼容性验收失败' }
+$fieldKit = Join-Path $trial 'field-kit'
+Expand-Archive -LiteralPath (Join-Path $dist ("ArtCapture-" + $version.ToString(3) + "-FieldKit.zip")) -DestinationPath $fieldKit
+& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'round023-stage.ps1') -Exe $app -FieldDirectory $fieldKit -CsvOnly
+if ($LASTEXITCODE -ne 0) { throw '交付包新旧槽号 CSV 兼容性验收失败' }
+& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $fieldKit 'FieldCheck.ps1') -Mode Simulate -Architecture x64
+if ($LASTEXITCODE -ne 0) { throw '交付包现场模拟验收失败' }
 Write-Output "PACKAGE OK $trial"

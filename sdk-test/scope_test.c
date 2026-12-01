@@ -17,6 +17,10 @@ typedef struct Task {
     int fetchAttempts;
     double refPercent;
     int prepared;
+    int started;
+    int manualTrigger;
+    volatile int softwareTriggered;
+    int softwareSends;
 } Task;
 
 typedef struct WfmInfo {
@@ -138,6 +142,27 @@ EXPORT int ArtScope_ConfigureTriggerDigital(void* handle, const char* source, in
     return task_of(handle) ? 0 : -1;
 }
 
+EXPORT int ArtScope_ConfigureTriggerSoftWare(void* handle, int bAuto) {
+    Task* task = task_of(handle);
+    if (!task) return -1;
+    task->manualTrigger = bAuto == 0;
+    return 0;
+}
+
+EXPORT int ArtScope_ConfigureTriggerSoftWareEx(void* handle, int triggerCount, int bAuto) {
+    if (triggerCount != 1) return -200215;
+    return ArtScope_ConfigureTriggerSoftWare(handle, bAuto);
+}
+
+EXPORT int ArtScope_SendSoftwareTrigger(void* handle) {
+    Task* task = task_of(handle);
+    if (!task || !task->started || !task->manualTrigger || name_has(task->name, "FAIL_SOFT_SEND")) return -200215;
+    if (name_has(task->name, "SOFT_ERROR_RETRY") && ++task->softwareSends == 1) return -200215;
+    if (name_has(task->name, "SOFT_RETRY") && ++task->softwareSends == 1) return 0;
+    task->softwareTriggered = 1;
+    return 0;
+}
+
 EXPORT int ArtScope_ConfigureClock(void* handle, const char* source, int division, int masterEnabled) {
     (void)source; (void)division; (void)masterEnabled;
     return task_of(handle) ? 0 : -1;
@@ -172,7 +197,12 @@ EXPORT int ArtScope_ActualRecordLength(void* handle, unsigned int* length) {
 }
 
 EXPORT int ArtScope_StartAcquisition(void* handle) {
-    return task_of(handle) ? 0 : -1;
+    Task* task = task_of(handle);
+    if (!task) return -1;
+    task->started = 1;
+    task->softwareTriggered = 0;
+    task->softwareSends = 0;
+    return 0;
 }
 
 EXPORT int ArtScope_FetchVoltage(void* handle, double timeout, unsigned int numSamples, double* buffer, WfmInfo* info) {
@@ -181,6 +211,7 @@ EXPORT int ArtScope_FetchVoltage(void* handle, double timeout, unsigned int numS
     (void)timeout;
     if (!task || !buffer || !info) return -1;
     if (name_has(task->name, "FAILFETCH")) return -1;
+    if (task->manualTrigger && !task->softwareTriggered) return -200299;
     if (name_has(task->name, "READBACK_STALL")) return -200299;
     if ((name_has(task->name, "RETRY_FETCH") || name_has(task->name, "READBACK_RETRY_OK")) &&
         ++task->fetchAttempts <= 2) return -200299;
@@ -224,6 +255,8 @@ EXPORT int ArtScope_AcquisitionStatus(void* handle, StatusAd* status) {
     memset(status, 0, sizeof(StatusAd));
     status->ad = name_has(task->name, "NOTRIG") ? 0 : 1;
     status->trigger = name_has(task->name, "NOTRIG") ? 0 : 1;
+    if (task->manualTrigger)
+        status->trigger = task->started && task->softwareTriggered;
     status->complete = status->trigger;
     if (name_has(task->name, "COMPLETE_ONLY")) {
         status->trigger = 0;
@@ -236,7 +269,10 @@ EXPORT int ArtScope_AcquisitionStatus(void* handle, StatusAd* status) {
 }
 
 EXPORT int ArtScope_StopAcquisition(void* handle) {
-    return task_of(handle) ? 0 : -1;
+    Task* task = task_of(handle);
+    if (!task) return -1;
+    task->started = 0;
+    return 0;
 }
 
 EXPORT int ArtScope_ReleaseAcquisition(void* handle) {

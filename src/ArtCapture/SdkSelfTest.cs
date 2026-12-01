@@ -90,6 +90,18 @@ namespace ArtCapture
             return 0;
         }
 
+        public int ConfigureTriggerSoftware(IntPtr handle, int autoTrigger)
+        {
+            Add("ConfigureTriggerSoftware", Who(handle) + " auto=" + autoTrigger);
+            return 0;
+        }
+
+        public int SendSoftwareTrigger(IntPtr handle)
+        {
+            Add("SendSoftwareTrigger", Who(handle));
+            return closed.Contains(handle) ? -200215 : 0;
+        }
+
         public int ConfigureClock(IntPtr handle, string clockSource, int masterExports)
         {
             Add("ConfigureClock", Who(handle) + " clock=" + clockSource + " export=" + masterExports.ToString(CultureInfo.InvariantCulture));
@@ -309,6 +321,9 @@ namespace ArtCapture
                 "ArtScope_ConfigureHorizontalTiming",
                 "ArtScope_ConfigureTriggerEdge",
                 "ArtScope_ConfigureTriggerDigital",
+                "ArtScope_ConfigureTriggerSoftWare",
+                "ArtScope_ConfigureTriggerSoftWareEx",
+                "ArtScope_SendSoftwareTrigger",
                 "ArtScope_ConfigureTriggerSyncSrc",
                 "ArtScope_ConfigureClock",
                 "ArtScope_InitiateAcquisition",
@@ -384,6 +399,14 @@ namespace ArtCapture
             ok &= Check(log, "读回 mV", Happy());
             ok &= Check(log, "数字触发", DigitalMaster());
             ok &= Check(log, "原生PFI单卡与独立触发", NativePfi());
+            ok &= Check(log, "软件触发 Recording 单卡、独立全软、混编、主从", RecordingSoftware());
+            ok &= Check(log, "软件触发 ExecutionContext 流抑制", SuppressedSoftwareContext());
+            ok &= Check(log, "SOFT_MANUAL 等待并读回（DMA 对齐）", NativeSoftware("SOFT_MANUAL_DMA_MIDDLE"));
+            ok &= Check(log, "SOFT_MANUAL 取消与释放后安全派发", CancelSoftware());
+            ok &= Check(log, "SOFT_ERROR_RETRY 主从重试成功", NativeSoftware("SOFT_ERROR_RETRY", 2, true, null, true));
+            ok &= Check(log, "FAIL_SOFT_SEND_TIMEOUT 截止保留错误", NativeSoftware("FAIL_SOFT_SEND_TIMEOUT", 2, true, "未触发"));
+            ok &= Check(log, "FAIL_SOFT_SEND_CANCEL 取消保留错误", NativeSoftware("FAIL_SOFT_SEND_CANCEL", 2, true, "已取消"));
+            ok &= Check(log, "SOFT_RETRY 可再次发送", NativeSoftware("SOFT_RETRY", 2));
             ok &= Check(log, "启动就绪按轮通知", ReadyNotification());
             ok &= Check(log, "读回等待状态只提醒一次", ReadTimeoutNotification());
             ok &= Check(log, "READBACK_STALL", ReadbackStall(log));
@@ -580,6 +603,177 @@ namespace ArtCapture
             return true;
         }
 
+        static bool RecordingSoftware()
+        {
+            foreach (int scenario in new[] { 0, 1, 2, 3 })
+            {
+                int count = scenario == 1 ? 1 : 3;
+                var scope = new RecordingArtScope();
+                var round = Round(count, scenario == 2 ? 1 : -1, false);
+                round.Mode = scenario == 3 ? 0 : scenario;
+                foreach (FrozenCard card in round.Cards) card.Trigger = "软件触发";
+                if (scenario == 3)
+                {
+                    round.Cards[1].Trigger = "模拟边沿";
+                    round.Cards[2].Trigger = "数字 PFI";
+                }
+                SoftwareTriggerResult sent = null;
+                var rows = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null, null, null,
+                    action => sent = action());
+                int expected = scenario == 0 ? count : 1;
+                if (sent == null || sent.Sent != expected || sent.ErrorCode != 0 || rows.Exists(row => !row.Success) ||
+                    scope.Count("SendSoftwareTrigger", "PXI") != expected ||
+                    scope.Count("ConfigureTriggerSoftware", "PXI") != expected)
+                    return false;
+
+                var calls = new List<ScopeCall>(scope.Calls);
+                foreach (FrozenCard card in round.Cards)
+                {
+                    string name = card.ResourceName;
+                    bool target = card.UsesSoftwareTrigger && (round.Mode != 2 || card.Index == round.MasterIndex);
+                    int start = calls.FindIndex(call => call.Name == "StartAcquisition" && call.Detail == name);
+                    int send = calls.FindIndex(call => call.Name == "SendSoftwareTrigger" && call.Detail == name);
+                    int soft = calls.FindIndex(call => call.Name == "ConfigureTriggerSoftware" && call.Detail == name + " auto=0");
+                    if (start < 0 || (target ? soft < 0 || soft >= start || send <= start : soft >= 0 || send >= 0))
+                        return false;
+                    if (target && (scope.Count("ConfigureTriggerEdge", name) != 0 ||
+                        scope.Count("ConfigureTriggerDigital", name) != 0)) return false;
+                    if (round.Mode != 2) continue;
+                    int sync = calls.FindIndex(call => call.Name == "ConfigureTriggerSyncSrc" && call.Detail == name + " sync=" + ArtScopeNames.SyncLine0);
+                    int config = target ? soft : calls.FindIndex(call => call.Name == "ConfigureTriggerEdge" &&
+                        call.Detail == name + " source=" + ArtScopeNames.TriggerSync + " levelMv=0 slope=1");
+                    int clock = calls.FindIndex(call => call.Name == "ConfigureClock" &&
+                        call.Detail == name + " clock=" + ArtScopeNames.Clock10MPxi + " export=" + (target ? 1 : 0));
+                    int masterStart = calls.FindIndex(call => call.Name == "StartAcquisition" && call.Detail == round.Cards[1].ResourceName);
+                    if (!(sync >= 0 && sync < config && config < clock && clock < start) ||
+                        (!target && start >= masterStart)) return false;
+                }
+            }
+            return true;
+        }
+
+        static FrozenRound SoftwareRound(string resource)
+        {
+            var round = Round(1, -1, false);
+            round.Mode = 1;
+            round.TotalPoints = 5;
+            round.PreTriggerPoints = 2;
+            round.TriggerWaitSeconds = 5;
+            round.Cards[0].ResourceName = resource;
+            round.Cards[0].Trigger = "软件触发";
+            return round;
+        }
+
+        static bool SuppressedSoftwareContext()
+        {
+            var scope = new RecordingArtScope();
+            var round = SoftwareRound("RECORDING_SUPPRESSED");
+            Func<SoftwareTriggerResult> dispatch = null;
+            SoftwareTriggerResult sent = null;
+            using (ExecutionContext.SuppressFlow())
+            {
+                var result = HardwareRound.Execute(scope, scope.BeginAttempt(), round, null, null, null, action =>
+                {
+                    dispatch = action;
+                    sent = action();
+                });
+                if (result.Count != 1 || !result[0].Success) return false;
+            }
+            return sent != null && sent.Sent == 1 && dispatch().Sent == 0;
+        }
+
+        static bool NativeSoftware(string resource, int sends = 1, bool firstError = false, string unfinished = null, bool sync = false)
+        {
+            var scope = NativeArtScope.Load(TestDll());
+            if (!scope.HasSoftwareTrigger) return false;
+            using (Form form = Host())
+            {
+                FrozenRound round = SoftwareRound(resource);
+                if (sync)
+                {
+                    round.Mode = 2;
+                    round.MasterIndex = 1;
+                    round.Cards.AddRange(Round(3, 0, false).Cards.GetRange(1, 2));
+                }
+                if (unfinished != null) round.TriggerWaitSeconds = 3;
+                var rc = new RoundController(form, Session(scope, Cards(round.Cards.Count)));
+                rc.Start(round, delegate { });
+                if (!WaitSoftwareState(() => rc.CanSendSoftwareTrigger, 2300)) return false;
+                Thread.Sleep(120);
+                Application.DoEvents();
+                if (!rc.CanSendSoftwareTrigger || rc.LastPublished().Count != 0 ||
+                    !rc.StatusFor("PXI1Slot1").Contains("等待软件触发")) return false;
+                for (int i = 0; i < sends; i++)
+                {
+                    rc.SendSoftwareTrigger();
+                    if (rc.CanSendSoftwareTrigger) return false;
+                    if (i + 1 < sends || unfinished != null)
+                    {
+                        if (!WaitSoftwareState(() => rc.CanSendSoftwareTrigger, 1500) || rc.LastPublished().Count != 0)
+                            return false;
+                        if ((firstError || unfinished != null) && (!rc.Note.Contains("SDK -200215") ||
+                            !rc.Note.Contains("F6 重试") || !rc.Note.Contains("结束等待"))) return false;
+                    }
+                }
+                if (unfinished == "已取消") rc.EndWait();
+                if (!WaitSoftwareState(() => !rc.CanEndWait && !rc.HardwareBusy, 5500) || rc.CanSendSoftwareTrigger)
+                    return false;
+                var published = rc.LastPublished();
+                if (unfinished != null)
+                    return published.Count == 0 && rc.Note.Contains("SDK -200215") && rc.OrderLog.Contains("SDK -200215") &&
+                        (unfinished == "已取消" ? rc.Note.Contains("已结束等待") : rc.StatusFor("PXI1Slot1").Contains("未触发"));
+                return published.Count == round.Cards.Count && published[0].TriggerSource == "软件触发" &&
+                    !rc.Note.Contains("SDK -200215") && (!firstError || rc.OrderLog.Contains("SDK -200215")) &&
+                    (!sync || published.GetRange(1, 2).TrueForAll(record => record.TriggerSource == "从卡同步")) &&
+                    published[0].SampleCount == 5 && published[0].PreTriggerPoints == 2;
+            }
+        }
+
+        static bool WaitSoftwareState(Func<bool> ready, int milliseconds)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                Application.DoEvents();
+                if (ready()) return true;
+                Thread.Sleep(10);
+            }
+            while (clock.ElapsedMilliseconds < milliseconds);
+            return false;
+        }
+
+        static bool CancelSoftware()
+        {
+            var scope = NativeArtScope.Load(TestDll());
+            var round = SoftwareRound("SOFT_MANUAL_CANCEL");
+            object ticket = scope.BeginAttempt();
+            Func<SoftwareTriggerResult> dispatch = null;
+            List<HardwareCard> rows = null;
+            using (var armed = new ManualResetEventSlim())
+            using (var trace = AcquisitionTrace.Start(scope, round))
+            {
+                round.TriggerClock = System.Diagnostics.Stopwatch.StartNew();
+                round.TriggerDeadlineMilliseconds = 5000;
+                var worker = new Thread(delegate()
+                {
+                    rows = HardwareRound.Execute(scope, ticket, round, null, null, null, action =>
+                    {
+                        dispatch = action;
+                        armed.Set();
+                    });
+                });
+                worker.IsBackground = true;
+                worker.Start();
+                bool ready = armed.Wait(3000);
+                if (ready) Thread.Sleep(120);
+                scope.RequestCancel();
+                if (!worker.Join(6000) || !ready) return false;
+                var stale = dispatch();
+                trace.Line("stale dispatch sent=" + stale.Sent + " code=" + stale.ErrorCode);
+                return rows.Count == 1 && rows[0].Error == "已取消" && stale.Sent == 0 && stale.ErrorCode == 0;
+            }
+        }
+
         static bool OtherChannels()
         {
             foreach (var channels in new[] { new[] { 0, 2 }, new[] { 1 } })
@@ -645,7 +839,7 @@ namespace ArtCapture
                     if (scope.Count(call, resource) != expected) return false;
                 StoredRecord record = controller.HistoryFor(resource);
                 if ((record != null) != participant) return false;
-                if (participant && (record.CardIndex != number || CsvExport.FileName(record) != "第" + number + "张卡_第1轮.csv"))
+                if (participant && (record.CardIndex != number || CsvExport.FileName(record) != "第" + number + "槽_第1轮.csv"))
                     return false;
             }
             if (!sync) return true;

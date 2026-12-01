@@ -84,8 +84,8 @@ function Save-HistoryAndCheck($form,$frame,[int]$expectedTotal,[string]$director
     $record = $frame.ShownRecord
     [void]$form.GetType().GetMethod('SaveFrameRecord',$flags).Invoke($form,@($record.psobject.BaseObject))
     Wait-For '历史第4卡导出' { (Member $form activeExports) -eq 0 }
-    $lines = [IO.File]::ReadAllLines((Join-Path $directory '第4张卡_第1轮.csv'))
-    if ($lines[0] -ne "第4张卡,第1轮,总采集轮次,$expectedTotal" -or
+    $lines = [IO.File]::ReadAllLines((Join-Path $directory '第4槽_第1轮.csv'))
+    if ($lines[0] -ne "第4槽,第1轮,总采集轮次,$expectedTotal" -or
         $lines[1] -ne '采样点序号,CH0(mV)' -or $lines.Count -ne 34) { throw "历史记录首行或数据布局错误：$($lines[0])" }
     foreach ($i in 0..31) {
         $number = $record.Samples[0][$i].ToString('G17',[Globalization.CultureInfo]::InvariantCulture)
@@ -142,8 +142,8 @@ try {
             $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.csv')
             if ($files.Count -ne 2) { throw "保存全部写出了 $($files.Count) 份 CSV" }
             foreach ($i in 4,5) {
-                $lines = [IO.File]::ReadAllLines((Join-Path $folder "第${i}张卡_第2轮.csv"))
-                if ($lines[0] -ne "第${i}张卡,第2轮,总采集轮次,2" -or $lines[1] -ne '采样点序号,CH0(mV)' -or $lines.Count -ne 34) {
+                $lines = [IO.File]::ReadAllLines((Join-Path $folder "第${i}槽_第2轮.csv"))
+                if ($lines[0] -ne "第${i}槽,第2轮,总采集轮次,2" -or $lines[1] -ne '采样点序号,CH0(mV)' -or $lines.Count -ne 34) {
                     throw "第 $i 张卡 CSV 原卡号、有效轮次、总采集轮次、单位或数据行数错误：$($lines[0])"
                 }
             }

@@ -25,6 +25,10 @@ namespace ArtCapture
         int activeRoundNumber;
         bool roundActive;
         int hardwareAttempts;
+        FrozenRound activeSettings;
+        Func<SoftwareTriggerResult> hardwareSoftwareTrigger;
+        bool sendingSoftwareTrigger;
+        SoftwareTriggerResult lastSoftwareTriggerFailure;
         public bool HardwareBusy { get { return hardwareAttempts > 0; } }
         int publishedSuccessCount;
         string note = "";
@@ -56,6 +60,88 @@ namespace ArtCapture
         public bool CanEndWait
         {
             get { return roundActive; }
+        }
+
+        public bool CanSendSoftwareTrigger
+        {
+            get
+            {
+                return roundActive && !sendingSoftwareTrigger &&
+                    activeSettings.TriggerClock.ElapsedMilliseconds < activeSettings.TriggerDeadlineMilliseconds &&
+                    (backend != null || hardwareSoftwareTrigger != null) &&
+                    activeSlots.Exists(IsWaitingForSoftware);
+            }
+        }
+
+        static bool IsSoftwareTarget(CardSlot slot)
+        {
+            return slot.Role != "slave" && slot.Card.UsesSoftwareTrigger;
+        }
+
+        static bool IsWaitingForSoftware(CardSlot slot)
+        {
+            return IsSoftwareTarget(slot) && !slot.Terminal &&
+                (slot.Phase == "waiting" || slot.Phase == "master-enabled");
+        }
+
+        public void SendSoftwareTrigger()
+        {
+            if (!CanSendSoftwareTrigger) return;
+            if (backend != null)
+            {
+                var result = new SoftwareTriggerResult();
+                foreach (CardSlot slot in activeSlots)
+                {
+                    if (!IsWaitingForSoftware(slot) || !backend.SendSoftwareTrigger(slot.OperationId)) continue;
+                    slot.Phase = "software-sent";
+                    result.Sent++;
+                }
+                NoteSoftwareTrigger(result.Message);
+                return;
+            }
+
+            var slots = activeSlots;
+            var sendTrigger = hardwareSoftwareTrigger;
+            sendingSoftwareTrigger = true;
+            RaiseChanged();
+            ThreadPoolStart(delegate
+            {
+                string message;
+                SoftwareTriggerResult result = null;
+                try { result = sendTrigger(); message = result.Message; }
+                catch (Exception ex) { message = "软件触发发送失败：" + ex.Message; }
+                Send(delegate
+                {
+                    if (!ReferenceEquals(slots, activeSlots)) return;
+                    sendingSoftwareTrigger = false;
+                    if (roundActive)
+                    {
+                        if (result != null && result.ErrorCode < 0) lastSoftwareTriggerFailure = result;
+                        NoteSoftwareTrigger(message);
+                    }
+                    else
+                    {
+                        orderParts.Add(message);
+                        RaiseChanged();
+                    }
+                });
+            });
+        }
+
+        void NoteSoftwareTrigger(string message)
+        {
+            note = message;
+            orderParts.Add(message);
+            RaiseChanged();
+        }
+
+        string SoftwareWaitingHint()
+        {
+            double seconds = (double)activeSettings.PreTriggerPoints / activeSettings.SampleRateHertz;
+            return seconds >= 0.1
+                ? "已启动，等待软件触发（预触发约需 " + seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
+                    " s 填满，随后可按 F6 发送）。"
+                : "已启动，等待软件触发。可按 F6 发送。";
         }
 
         public bool CanSave
@@ -207,6 +293,10 @@ namespace ArtCapture
             activeRoundNumber = roundNumber;
             activeAttempt = attempt;
             diagnosticLocation = null;
+            activeSettings = round;
+            hardwareSoftwareTrigger = null;
+            sendingSoftwareTrigger = false;
+            lastSoftwareTriggerFailure = null;
             activeSlots = new List<CardSlot>();
             orderParts.Clear();
             publishedSuccessCount = 0;
@@ -365,7 +455,11 @@ namespace ArtCapture
                 }
             }
             List<CardSlot> ending = activeSlots;
-            FinishRound(ending, "已结束等待，并立即发布本轮已完成的卡。");
+            string message = "已结束等待，并立即发布本轮已完成的卡。";
+            if (lastSoftwareTriggerFailure != null)
+                message += " 最近一次软件触发失败：第" + lastSoftwareTriggerFailure.ErrorCardIndex +
+                    "张卡（SDK " + lastSoftwareTriggerFailure.ErrorCode + "）。";
+            FinishRound(ending, message, true);
         }
 
         string IncompleteText(string deviceId)
@@ -470,7 +564,12 @@ namespace ArtCapture
                 {
                     slot.StatusText = ModePrefix + "第" + slot.RoundNumber.ToString() + "轮 等待触发";
                 }
-                else if (phase == "cancelled")
+                if (IsWaitingForSoftware(slot))
+                {
+                    slot.StatusText = ModePrefix + "已启动，等待软件触发";
+                    note = SoftwareWaitingHint();
+                }
+                if (phase == "cancelled")
                 {
                     slot.Terminal = true;
                     slot.Success = false;
@@ -578,10 +677,11 @@ namespace ArtCapture
                     return;
                 }
             }
-            FinishRound(activeSlots, "本轮参与卡已全部结束。");
+            FinishRound(activeSlots, "本轮参与卡已全部结束。", activeSlots.Exists(s => s.Phase == "cancelled") &&
+                activeSettings.TriggerClock.ElapsedMilliseconds >= activeSettings.TriggerDeadlineMilliseconds);
         }
 
-        void FinishRound(List<CardSlot> slots, string message)
+        void FinishRound(List<CardSlot> slots, string message, bool suggestSoftwareTrigger = false)
         {
             if (!IsActiveRound(slots))
             {
@@ -605,7 +705,9 @@ namespace ArtCapture
                 }
                 StoredRecord record = new StoredRecord();
                 record.ModeName=(session.Simulated?"模拟 · ":"")+slot.ModeName;
-                record.TriggerSource=slot.Role=="slave"?"从卡同步":slot.Card.Trigger=="模拟边沿"?"CH"+slot.Card.Channel:"PFI";
+                record.TriggerSource = slot.Role == "slave" ? "从卡同步" :
+                    slot.Card.UsesSoftwareTrigger ? "软件触发" :
+                    slot.Card.Trigger == "模拟边沿" ? "CH" + slot.Card.Channel : "PFI";
                 record.RoundNumber = slot.RoundNumber;
                 record.CardIndex = slot.Index;
                 record.DeviceId = slot.DeviceId;
@@ -645,7 +747,10 @@ namespace ArtCapture
             }
             publishedSuccessCount = success;
             roundActive = false;
+            hardwareSoftwareTrigger = null;
             note = message + (success == 0 ? " 本轮没有完成的卡，保存全部保持禁用。" : " 本轮完成 " + success.ToString() + " 张卡。");
+            if (success == 0 && suggestSoftwareTrigger && slots.Exists(s => s.Role != "slave" && !s.Card.UsesSoftwareTrigger))
+                note += " 可改用「软件触发」后重试。";
             RaiseChanged();
         }
 
@@ -779,6 +884,7 @@ namespace ArtCapture
             string diagnostic = null;
             NativeArtScope native = scope as NativeArtScope;
             AcquisitionTrace trace = null;
+            Func<SoftwareTriggerResult> dispatch = null;
             try
             {
                 if (native != null)
@@ -795,10 +901,15 @@ namespace ArtCapture
                     {
                         if (!IsActiveRound(slots)) return;
                         diagnosticLocation = diagnostic;
+                        hardwareSoftwareTrigger = dispatch;
                         foreach (CardSlot slot in slots)
-                            if (!slot.Terminal && Array.IndexOf(started, slot.Index) >= 0)
-                                slot.StatusText = ModePrefix + "已启动，等待触发";
-                        note = "已启动 " + started.Length + " 张卡，可以发送触发信号。";
+                        {
+                            if (slot.Terminal || Array.IndexOf(started, slot.Index) < 0) continue;
+                            slot.Phase = "waiting";
+                            slot.StatusText = ModePrefix + (IsSoftwareTarget(slot) ? "已启动，等待软件触发" : "已启动，等待触发");
+                        }
+                        note = dispatch != null ? SoftwareWaitingHint() :
+                            "已启动 " + started.Length + " 张卡，可以发送触发信号。";
                         RaiseChanged();
                     });
                 }, delegate(int index, string state)
@@ -808,11 +919,15 @@ namespace ArtCapture
                         if (!IsActiveRound(slots)) return;
                         CardSlot slot = slots.Find(s => s.Index == index);
                         if (slot == null || slot.Terminal) return;
+                        slot.Phase = "reading";
+                        if (lastSoftwareTriggerFailure != null && lastSoftwareTriggerFailure.ErrorCardIndex == index &&
+                            state.StartsWith("已触发", StringComparison.Ordinal))
+                            lastSoftwareTriggerFailure = null;
                         slot.StatusText = ModePrefix + state;
                         note = "第" + index + "张卡：" + state;
                         RaiseChanged();
                     });
-                });
+                }, action => dispatch = action);
             }
             catch (Exception ex)
             {
@@ -913,7 +1028,8 @@ namespace ArtCapture
             HardwareCard firstFailure = done.Find(delegate(HardwareCard card) { return !card.Success && !string.IsNullOrEmpty(card.Error); });
             if (firstFailure != null)
                 summary += "第" + firstFailure.Index + "张卡：" + firstFailure.Error + (diagnosticLocation == null ? "" : "。见运行明细。");
-            FinishRound(slots, summary);
+            FinishRound(slots, summary, done.Exists(card => !card.Success && card.Error != null &&
+                card.Error.StartsWith("未触发", StringComparison.Ordinal)));
         }
 
         void Send(Action action)

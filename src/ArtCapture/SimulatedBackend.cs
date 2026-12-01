@@ -121,6 +121,7 @@ namespace ArtCapture
                     {
                         return;
                     }
+                    existing.ManualTrigger = operation.Role != "slave" && operation.Card.UsesSoftwareTrigger;
                     existing.Group = operation.Sync;
                     existing.CardIndex = operation.Card.Index;
                     existing.TotalPoints = operation.TotalPoints;
@@ -133,6 +134,7 @@ namespace ArtCapture
                     state.OperationId = operation.OperationId;
                     state.DeviceId = device.Id;
                     state.CardIndex = operation.Card.Index;
+                    state.ManualTrigger = operation.Role != "slave" && operation.Card.UsesSoftwareTrigger;
                     state.Group = operation.Sync;
                     state.TotalPoints = operation.TotalPoints;
                     state.PreTriggerPoints = operation.PreTriggerPoints;
@@ -144,6 +146,21 @@ namespace ArtCapture
             {
                 RunOperation(device, operation, onState, onCompleted, onFailed);
             });
+        }
+
+        public bool SendSoftwareTrigger(int operationId)
+        {
+            OpState state;
+            lock (gate)
+                if (!operations.TryGetValue(operationId, out state)) return false;
+            lock (state)
+            {
+                if (!state.WaitingForSoftware || state.SoftwareTriggered || state.Cancelled || TriggerDeadlineReached())
+                    return false;
+                state.SoftwareTriggered = true;
+                Monitor.PulseAll(state);
+                return true;
+            }
         }
 
         public void Cancel(int operationId)
@@ -161,7 +178,7 @@ namespace ArtCapture
                 }
                 else
                 {
-                    state.Cancelled = true;
+                    lock (state) state.Cancelled = true;
                     group = state.Group;
                 }
             }
@@ -250,11 +267,19 @@ namespace ArtCapture
                 FinishRead(device, operation, fault, onCompleted, onFailed);
                 return;
             }
+            bool manual = operation.Card.UsesSoftwareTrigger;
+            if (manual)
+            {
+                OpState state;
+                lock (gate) state = operations[operation.OperationId];
+                lock (state) state.WaitingForSoftware = state.ManualTrigger && !state.Cancelled;
+            }
             if (operation.Role == "master")
             {
                 onState(operation.OperationId, "master-enabled");
                 if (!Wait(operation.OperationId, DelayFor(operation, fault)))
                 {
+                    if (manual) CloseGroup(operation.Sync);
                     Release(device, operation.OperationId);
                     onState(operation.OperationId, "cancelled");
                     return;
@@ -495,6 +520,13 @@ namespace ArtCapture
                 {
                     return false;
                 }
+                if (state.ManualTrigger)
+                {
+                    while (!state.SoftwareTriggered && !state.Cancelled && !TriggerDeadlineReached())
+                        Monitor.Wait(state, 50);
+                    state.WaitingForSoftware = false;
+                    return state.SoftwareTriggered && !state.Cancelled;
+                }
                 if (delayMs < 0)
                 {
                     while (!state.Cancelled && !TriggerDeadlineReached())
@@ -562,6 +594,9 @@ namespace ArtCapture
             public List<int> Channels;
             public TriggerGroup Group;
             public bool Cancelled;
+            public bool ManualTrigger;
+            public bool WaitingForSoftware;
+            public bool SoftwareTriggered;
         }
     }
 }

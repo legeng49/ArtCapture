@@ -372,7 +372,7 @@ namespace ArtCapture
                 status = new StatusPill { Text = host.session.Simulated ? "模拟" : "待采集", Margin = Padding.Empty };
                 status.TextChanged += delegate {
                     string compact = status.Text.Replace("模拟 · ", "").Replace("硬件 · ", "")
-                        .Replace("从卡，接收主卡转发触发", "从卡").Replace(" · 数字 PFI（端子待核实）", " · PFI");
+                        .Replace("从卡，接收主卡转发触发", "从卡").Replace(" · 数字 PFI（端子待核实）", " · PFI").Replace(" · 软件触发", " · 软触发");
                     int reason = compact.IndexOf("失败：", StringComparison.Ordinal);
                     status.CompactText = reason < 0 ? compact : compact.Substring(0, reason + 2);
                     host.toolbarTips.SetToolTip(status, status.Text);
@@ -404,6 +404,7 @@ namespace ArtCapture
                 sourceBox.Margin = new Padding(0, 1, 2, 0);
                 sourceBox.Items.Add("模拟边沿");
                 sourceBox.Items.Add("数字 PFI");
+                sourceBox.Items.Add("软件触发");
                 sourceBox.SelectedIndex = 0;
 
                 channelBox = new ThemedComboBox();
@@ -562,7 +563,7 @@ namespace ArtCapture
             {
                 label.AutoSize = false;
                 label.TextAlign = ContentAlignment.MiddleLeft;
-                label.Size = new Size(label.PreferredWidth, modelBox.Height);
+                label.Size = new Size(label.GetPreferredSize(Size.Empty).Width, modelBox.Height);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -826,11 +827,12 @@ namespace ArtCapture
             void RefreshTriggerEditors()
             {
                 bool digital = sourceBox.SelectedIndex == 1;
-                bool on = sourceBox.Enabled;
-                channelBox.Enabled = on && !digital;
-                thresholdBox.Enabled = on && !digital;
-                unitLabel.Enabled = on && !digital;
-                edgeBox.Enabled = on;
+                bool software = sourceBox.SelectedIndex == 2;
+                bool analogEditors = sourceBox.Enabled && !digital && !software;
+                channelBox.Enabled = analogEditors;
+                thresholdBox.Enabled = analogEditors;
+                unitLabel.Enabled = analogEditors;
+                edgeBox.Enabled = sourceBox.Enabled && !software;
                 if (baseStatus == null)
                 {
                     baseStatus = host.session.Simulated ? "模拟" : "硬件";
@@ -840,14 +842,12 @@ namespace ArtCapture
                     status.Text = runText;
                     return;
                 }
-                if (on && digital)
-                {
+                if (sourceBox.Enabled && digital)
                     status.Text = baseStatus + " · 数字 PFI（端子待核实）";
-                }
+                else if (sourceBox.Enabled && software)
+                    status.Text = baseStatus + " · 软件触发";
                 else
-                {
                     status.Text = baseStatus;
-                }
             }
 
             public void SetRunText(string text)

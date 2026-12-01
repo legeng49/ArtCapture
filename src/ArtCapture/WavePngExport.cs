@@ -625,7 +625,9 @@ namespace ArtCapture
         static string Meta(StoredRecord r)
         {
             string trigger = r.TriggerSource;
-            if (trigger != "从卡同步")
+            if (trigger != "从卡同步" && r.Trigger == "软件触发")
+                trigger = "软件触发";
+            else if (trigger != "从卡同步")
             {
                 trigger += " " + r.Trigger + " " + r.Edge;
                 if (r.Trigger == "模拟边沿")

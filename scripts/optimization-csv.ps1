@@ -40,7 +40,7 @@ public static class CsvOptimizationCheck {
                 for(int i=0;i<points;i++) data[c][i]=(card*100+c*10)+((i%10001)-5000)*0.012345678901234;
             }
             Set(r,"Samples",data); input.Add(r);
-            filenames.Add(Path.Combine(directory,"第"+card+"张卡_第3轮.csv"));
+            filenames.Add(Path.Combine(directory,"第"+card+"槽_第3轮.csv"));
         }
         object[] args={input,directory,"本轮",3};
         var timer=Stopwatch.StartNew(); string status=(string)export.Invoke(null,args); timer.Stop();
@@ -119,6 +119,6 @@ function Test-ImportClose([string]$file) {
 }
 try {
     [CsvOptimizationCheck]::Run($assembly,$temp.FullName,$Points)
-    if(!$BenchmarkOnly) { Test-ImportClose (Join-Path $temp.FullName '第1张卡_第3轮.csv') }
+    if(!$BenchmarkOnly) { Test-ImportClose (Join-Path $temp.FullName '第1槽_第3轮.csv') }
 }
 finally { $temp.Delete($true) }

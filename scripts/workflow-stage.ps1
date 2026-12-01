@@ -68,8 +68,9 @@ try{
  [IO.File]::WriteAllLines($bad,@('第3张卡,第1轮','采样点序号,CH7(mV)','1,NaN'))
  try{$invalid=ReadCsv @($bad);throw '接受损坏的 CSV'}catch{if($_.Exception.Message -eq '接受损坏的 CSV'){throw}}
  foreach($header in '第4张卡,第3轮','第4张卡,第3轮,采集序号,4,总采集轮次,5'){
-   [IO.File]::WriteAllLines($bad,@($header,'采样点序号,CH0(mV),CH2(mV)','0,1.234567891234,-99.25'))
-   $legacy=ReadCsv @($bad)
+   $legacyFile = Join-Path $temp.FullName '第4张卡_第3轮.csv'
+   [IO.File]::WriteAllLines($legacyFile,@($header,'采样点序号,CH0(mV),CH2(mV)','0,1.234567891234,-99.25'))
+   $legacy=ReadCsv @($legacyFile)
    if($legacy[0].CardIndex -ne 4 -or $legacy[0].RoundNumber -ne 3 -or $legacy[0].Samples[0][0] -ne 1.234567891234 -or $legacy[0].SampleRateHertz -ne 0 -or ($legacy[0].Channels -join ',') -ne '0,2' -or $legacy[0].Samples[1][0] -ne -99.25){throw '旧版文件回读错误'}
  }
  $paths=[string[]]@((Get-ChildItem $dated -ErrorAction SilentlyContinue -Filter '*轮.csv').FullName)
@@ -90,12 +91,12 @@ try{
      throw "打开本版文件失败：$((Field $form actionNote).Text)，图框 $((Field $form waveFrames).Count)"
    }
    $originalOffline=Field $form offlineRecords
-   $task=Call $form LoadCsvFiles @(,[string[]]@($bad))
+   $task=Call $form LoadCsvFiles @(,[string[]]@($legacyFile))
    PumpUntil {$task.IsCompleted}
    $task.GetAwaiter().GetResult()
    if($seen.Timing -ne 1 -or ![object]::ReferenceEquals($originalOffline,(Field $form offlineRecords))){throw '旧文件确认或取消保留原图失败'}
    $seen.Accept=$true
-   $task=Call $form LoadCsvFiles @(,[string[]]@($bad))
+   $task=Call $form LoadCsvFiles @(,[string[]]@($legacyFile))
    PumpUntil {$task.IsCompleted}
    $task.GetAwaiter().GetResult()
    if($seen.Timing -ne 2 -or ((Field $form offlineRecords)[0].Channels -join ',') -ne '0,2'){throw '旧双通道记录未显示'}
@@ -125,7 +126,7 @@ try{
  (Field $form modeCombo).SelectedIndex=1
  (Field $form targetCombo).SelectedIndex=3
  (Field $form startButton).PerformClick()
- PumpUntil { (Test-Path -LiteralPath (Join-Path $dated '第4张卡_第2轮.csv')) -and (Field $form activeExports) -eq 0 }
+ PumpUntil { (Test-Path -LiteralPath (Join-Path $dated '第4槽_第2轮.csv')) -and (Field $form activeExports) -eq 0 }
  if(@(Get-ChildItem $dated -ErrorAction SilentlyContinue -Filter '*第2轮.csv').Count -ne 1 -or (Field $form waveFrames).Count -ne 5){throw '自动导出了未参与本轮的历史卡'}
  if((Field $form editingSettingsFull) -or $form.GetType().GetProperty('AcquisitionSettingsLocked',$flags).GetValue($form)){throw 'Settings remained locked or full editing did not close'}
  $new=(Field $form rounds).LastPublished()
@@ -168,3 +169,6 @@ try{
  }
  Write-Host 'PASS 自动保存、Ctrl+Shift+S、CSV 往返精度、异常文件与离线/采集切换'
 }finally{$form.Dispose();$temp.Delete($true)}
+
+& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'round023-stage.ps1') -Exe (Resolve-Path -LiteralPath $Exe).Path -CsvOnly
+if ($LASTEXITCODE -ne 0) { throw '现场 CSV 新旧格式核验失败' }

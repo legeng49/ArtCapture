@@ -53,18 +53,30 @@ namespace ArtCapture
             openCsv.SetBounds(autoSaveCsv.Left - Px(79), y, Px(76), Px(24));
             checkUpdate.SetBounds(openCsv.Left-Px(92),y,Px(89),Px(24));
             actionNote.AutoEllipsis = true;
+            int width = editSettingsButton.Parent.ClientSize.Width;
             int statusRight = checkUpdate.Left;
-            if (editSettingsButton.Visible)
+            int noteLeft = gap;
+            if (width < Px(650))
             {
-                if (NeedsStackedToolbar(editSettingsButton.Parent.ClientSize.Width))
-                    editSettingsButton.SetBounds(Px(100), y - modeCombo.Height - Px(4), Px(112), modeCombo.Height);
+                y -= modeCombo.Height + Px(4);
+                statusRight = width;
+                if (editSettingsButton.Visible)
+                {
+                    editSettingsButton.SetBounds(gap, y, Px(112), modeCombo.Height);
+                    noteLeft = editSettingsButton.Right + gap;
+                }
+            }
+            else if (editSettingsButton.Visible)
+            {
+                if (NeedsStackedToolbar(width))
+                    editSettingsButton.SetBounds(gap, y - modeCombo.Height - Px(4), Px(112), modeCombo.Height);
                 else
                 {
                     editSettingsButton.SetBounds(checkUpdate.Left - Px(116), y, Px(112), Px(24));
                     statusRight = editSettingsButton.Left;
                 }
             }
-            actionNote.SetBounds(gap, y, Math.Max(1, statusRight - 2 * gap), Px(24));
+            actionNote.SetBounds(noteLeft, y, Math.Max(1, statusRight - noteLeft - gap), Px(24));
         }
 
         void ToggleAutoSave()

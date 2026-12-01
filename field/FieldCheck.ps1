@@ -88,7 +88,7 @@ function Simulate($arch) {
             Until { @(Get-ChildItem -LiteralPath $csv -Filter '*.csv').Count -eq $count } $p '模拟 CSV 数量不足'
             foreach ($id in 1..$count) {
                 if ([PackageWindow]::CountCaption($p.MainWindowHandle,"第${id}张卡  第1轮") -ne 1) { throw "缺少第 $id 张卡的模拟图框" }
-                $null=[FieldCsv]::Read((Join-Path $csv "第${id}张卡_第1轮.csv"),$id,1,32,[int[]]@(0),-1,'None',0)
+                $null=[FieldCsv]::Read((Join-Path $csv "第${id}槽_第1轮.csv"),$id,1,32,[int[]]@(0),-1,'None',0)
             }
             Write-Host "$arch 模拟 $count 卡通过，$count 框、$count 个 CSV，每通道 32 点。"
             Json @{Scope='模拟';Architecture=$arch;Cards=$count;Rows=32;Result='通过';Directory=$csv} ("模拟-$arch-$count.json")
@@ -126,7 +126,7 @@ function Analyze {
             if ($files.Count -ne $ids.Count) { throw "期望 $($ids.Count) 个整卡 CSV，实际 $($files.Count) 个" }
             $seen=@(); $legacyAttempts=@()
             foreach ($file in $files) {
-                if ($file.Name -notmatch '^第([1-5])张卡_第([1-9][0-9]*)轮\.csv$') { throw "请选择保存全部生成的标准文件：$($file.Name)" }
+                if ($file.Name -notmatch '^第([1-5])(?:槽|张卡)_第([1-9][0-9]*)轮\.csv$') { throw "请选择保存全部生成的标准文件：$($file.Name)" }
                 $id=[int]$Matches[1]; $num=[int]$Matches[2]
                 if ($ids -notcontains $id -or $seen -contains $id -or ($r.Round -and $r.Round -ne $num) -or ($Round -and $Round -ne $num)) { throw '卡号集或轮次不匹配' }
                 $seen += $id; $r.Round=$num

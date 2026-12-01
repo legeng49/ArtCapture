@@ -10,6 +10,23 @@ namespace ArtCapture
 {
     sealed partial class WaveFrame : UserControl
     {
+        const TextFormatFlags HeaderText = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+
+        static int HeaderTextWidth(Control control, string text, TextFormatFlags flags = HeaderText)
+        {
+            using (var graphics = control.IsHandleCreated ? control.CreateGraphics() : Graphics.FromHwnd(IntPtr.Zero))
+                return TextRenderer.MeasureText(graphics, text, control.Font, Size.Empty, flags).Width;
+        }
+
+        sealed class WaveStats : Label
+        {
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
+                    HeaderText | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
         // The native window caption identifies the frame even when the visible title is abbreviated.
         sealed class WaveTitle : Label
         {
@@ -31,19 +48,19 @@ namespace ArtCapture
                     Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
                 string caption=DisplayCaption;
                 int split=caption.IndexOfAny(new[]{' ','·'});
-                var flags=TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
+                var flags = HeaderText | TextFormatFlags.VerticalCenter;
                 if(split>0){string id=caption.Substring(0,split);TextRenderer.DrawText(e.Graphics,id,Font,content,ForeColor,flags);
                     int w=TextRenderer.MeasureText(e.Graphics,id,Font,Size.Empty,flags).Width;
                     content.X+=w;content.Width=Math.Max(0,content.Width-w);caption=caption.Substring(split);}
                 TextRenderer.DrawText(e.Graphics, caption, UiTheme.Sidebar, content, UiTheme.Current.TextSecondary,
-                    TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    (flags & ~TextFormatFlags.NoPadding) | TextFormatFlags.EndEllipsis);
             }
         }
 
         readonly Panel heading = new Panel();
         readonly WaveTitle title = new WaveTitle();
         int titleSpace, headerBandsHeight;
-        readonly Label statLabel=new Label{Name="waveStats",Font=UiTheme.MonoCompact,TextAlign=ContentAlignment.MiddleCenter};
+        readonly Label statLabel = new WaveStats { Name = "waveStats", Font = UiTheme.MonoCompact, TextAlign = ContentAlignment.MiddleCenter };
         readonly Button focusButton = new ModernButton();
         public event Action<WaveFrame> FocusRequested;
 
@@ -395,8 +412,7 @@ namespace ArtCapture
 
         int FocusButtonWidth()
         {
-            return Math.Max(TextRenderer.MeasureText("展开单图", Font).Width,
-                TextRenderer.MeasureText("返回总览", Font).Width) + Px(20);
+            return Math.Max(HeaderTextWidth(focusButton, "展开单图"), HeaderTextWidth(focusButton, "返回总览")) + Px(20);
         }
 
         void FitTools()
@@ -436,7 +452,7 @@ namespace ArtCapture
                 int itemWidth;
                 if (item == readCaption)
                 {
-                    itemWidth = TextRenderer.MeasureText(readText, item.Font).Width + Px(4);
+                    itemWidth = HeaderTextWidth(item, readText) + Px(4);
                     if (apply)
                     {
                         readCaption.Text = readText;
@@ -453,9 +469,7 @@ namespace ArtCapture
                 }
                 else
                 {
-                    itemWidth = manyChannels
-                        ? Rounded.TextWidth(item) + Px(6)
-                        : TextRenderer.MeasureText(item.Text, item.Font).Width + Px(narrowTools ? 5 : 10);
+                    itemWidth = HeaderTextWidth(item, item.Text) + Px(manyChannels ? 6 : narrowTools ? 5 : 10);
                     if (apply) item.Size = new Size(itemWidth, itemH);
                 }
                 int gap = item == readBox ? 0 : Px(item == readCaption ? 3 : 2);
@@ -464,11 +478,11 @@ namespace ArtCapture
                 toolsWidth += itemWidth + gap + right;
             }
             int legendWidth = legend.GetPreferredSize(new Size(32767, 0)).Width + Px(2);
-            int captionWidth=record==null?Px(140):TextRenderer.MeasureText(WavePngExport.Caption(record),title.Font).Width+title.Padding.Horizontal;
+            int captionWidth = record == null ? Px(140) : CaptionWidth(FullCaption());
             int titleWidth = width - buttonWidth;
             int toolsX = 0, toolsY = band, legendX = 0, legendY = band;
-            int vppWidth = !focused && stats.Length > 0 ? TextRenderer.MeasureText(VppText(), statLabel.Font).Width + Px(12) : 0;
-            if (focused && record != null) captionWidth += TextRenderer.MeasureText(stats, statLabel.Font).Width + Px(18);
+            int vppWidth = !focused && stats.Length > 0 ? StatsWidth(VppText()) : 0;
+            if (focused && record != null) captionWidth += StatsWidth(stats);
             else if (vppWidth > 0)
                 captionWidth = CaptionWidth(ShortCaption()) + vppWidth;
             if (titleWidth >= captionWidth + toolsWidth + legendWidth)
@@ -729,7 +743,7 @@ namespace ArtCapture
         {
             get
             {
-                int reserve = stats.Length == 0 ? 0 : TextRenderer.MeasureText(VppText(), statLabel.Font).Width + Px(12);
+                int reserve = stats.Length == 0 ? 0 : StatsWidth(VppText());
                 return record == null || CaptionWidth(FullCaption()) + reserve <= titleSpace;
             }
         }
@@ -741,7 +755,7 @@ namespace ArtCapture
 
         public bool CanFitFullStats
         {
-            get { return stats.Length == 0 || CaptionWidth(FullCaption()) + TextRenderer.MeasureText(stats, statLabel.Font).Width + Px(12) <= titleSpace; }
+            get { return stats.Length == 0 || CaptionWidth(FullCaption()) + StatsWidth(stats) <= titleSpace; }
         }
 
         string FullCaption() { return WavePngExport.Caption(record).Replace("张卡 · 第","张卡  第"); }
@@ -749,7 +763,12 @@ namespace ArtCapture
 
         int CaptionWidth(string text)
         {
-            return TextRenderer.MeasureText(text, title.Font).Width + title.Padding.Horizontal + Px(6);
+            return HeaderTextWidth(title, text, HeaderText & ~TextFormatFlags.NoPadding) + title.Padding.Horizontal + Px(6);
+        }
+
+        int StatsWidth(string text)
+        {
+            return HeaderTextWidth(statLabel, text) + Px(12);
         }
 
         string VppText()
@@ -768,12 +787,12 @@ namespace ArtCapture
             string caption = FullCaption();
             int left = CaptionWidth(caption);
             string shownStats = stats;
-            int width = TextRenderer.MeasureText(shownStats, statLabel.Font).Width + Px(12);
+            int width = StatsWidth(shownStats);
             bool separate = focused && stats.Length > 0 && left + width > titleSpace;
             if (!separate && (compactStats || left + width > titleSpace) && stats.Length > 0)
             {
                 shownStats = VppText();
-                width = TextRenderer.MeasureText(shownStats, statLabel.Font).Width + Px(12);
+                width = StatsWidth(shownStats);
             }
             bool shorten = !focused && (compactCaption || !CanFitFullCaption);
             title.SetCaption(caption, shorten ? ShortCaption() : null);

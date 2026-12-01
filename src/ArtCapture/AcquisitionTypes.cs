@@ -15,6 +15,26 @@ namespace ArtCapture
         public int Channel;
         public double ThresholdMillivolts;
         public string Edge;
+        public bool UsesSoftwareTrigger { get { return Trigger == "软件触发"; } }
+    }
+
+    sealed class SoftwareTriggerResult
+    {
+        public int Sent;
+        public int ErrorCode;
+        public int ErrorCardIndex;
+
+        public string Message
+        {
+            get
+            {
+                string message = Sent == 0 ? "已发送软件触发 0 张卡。" : "已向 " + Sent + " 张卡发送软件触发。";
+                if (ErrorCode < 0)
+                    return message + " 第" + ErrorCardIndex + "张卡发送失败（SDK " + ErrorCode +
+                        "）。可稍候按 F6 重试，或点「结束等待」。";
+                return Sent == 0 ? "当前没有等待软件触发的卡。" : message;
+            }
+        }
     }
 
     sealed class FrozenRound

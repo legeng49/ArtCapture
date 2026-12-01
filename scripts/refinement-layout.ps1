@@ -18,17 +18,16 @@
     [void](Call $frame ArrangeHeader @(1600,$false))
     $after = @($tools.Controls | ForEach-Object { "$($_.Text) $($_.Bounds)" }) -join '|'
     if ($before -ne $after) { $failures += '仅测量宽屏图头时改变了窄屏实际控件' }
-    $scale = $window.DeviceDpi/96
-    $required = (Field $window settingsButton).Width + (Field $window sourceBadge).Width +
-        (Field $window modeLabel).PreferredWidth + (Field $window modeCombo).Width +
-        (Field $window targetCaption).PreferredWidth + [Math]::Round(140*$scale) +
-        6*[Math]::Round(8*$scale) + [Math]::Round(7*$scale)
-    foreach ($b in (Field $window toolbarActions).Controls) {
-        $logical = if ($b -eq (Field $window saveButton)) {106} else {86}
-        $required += [Math]::Round($logical*$scale) + $b.Margin.Horizontal
+    # Six actions share the toolbar now. Check the wrap behavior after both narrow and standard layouts.
+    $stackWidth = [int](Call $window Px @(1060))
+    $inlineWidth = [int](Call $window Px @(1120))
+    if (!(Call $window NeedsStackedToolbar @($stackWidth)) -or (Call $window NeedsStackedToolbar @($inlineWidth))) {
+        $failures += '从窄窗口放大时，1060 应折行且 1120 应保持一行'
     }
-    if (!(Call $window NeedsStackedToolbar @([int]($required-1)))) { $failures += '阈值错误地使用了上一次的窄按钮宽度' }
     $window.ClientSize = [Drawing.Size]::new(1060,720); Pump
+    if (!(Call $window NeedsStackedToolbar @($stackWidth)) -or (Call $window NeedsStackedToolbar @($inlineWidth))) {
+        $failures += '切换到标准按钮宽度后，工具栏的折行阈值发生变化'
+    }
     $bar = $window.Controls.Find('toolbar',$true)[0]
     $items = @($bar.Controls | Where-Object Visible)
     foreach ($i in 0..($items.Count-1)) {

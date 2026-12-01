@@ -25,7 +25,9 @@ public sealed class FieldCsv
         using (var reader = new StreamReader(path, new UTF8Encoding(false, true), true))
         {
             var metadata = (reader.ReadLine() ?? "").Split(',');
-            if (metadata.Length < 2 || metadata[0] != "第" + card + "张卡" || metadata[1] != "第" + round + "轮")
+            string cardPrefix = "第" + card;
+            if (metadata.Length < 2 || (metadata[0] != cardPrefix + "槽" && metadata[0] != cardPrefix + "张卡") ||
+                metadata[1] != "第" + round + "轮")
                 throw new InvalidDataException(path + " 首行与文件名不一致");
             if (metadata.Length != 2)
             {

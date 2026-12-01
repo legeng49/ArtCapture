@@ -190,7 +190,7 @@ try{
     $env:ARTCAPTURE_EXPORT_DIR=$csvDir
     (Field $form saveButton).PerformClick()
     Until { (Field $form activeExports) -eq 0 } 'csv export timed out'
-    $csv=Get-Content (Join-Path $csvDir '第1张卡_第1轮.csv')
+    $csv=Get-Content (Join-Path $csvDir '第1槽_第1轮.csv')
     Check ([double]$csv[2].Split(',')[2] -eq $raw[0]) 'raw CSV did not preserve voltage'
     $env:ARTCAPTURE_EXPORT_DIR=$null
 

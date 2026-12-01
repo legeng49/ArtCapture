@@ -16,12 +16,13 @@ namespace ArtCapture
     {
         public int Index;
         public bool Success;
-        public string Error;
+        public volatile string Error;
         public double[][] Samples;
     }
 
     sealed class HandleUse
     {
+        public readonly object HandleGate = new object();
         public IntPtr Handle;
         public FrozenCard Card;
         public HardwareCard Row;
@@ -31,6 +32,7 @@ namespace ArtCapture
         public bool Started;
         public bool Closed;
         public int HardwarePoints;
+        public int LastSoftTriggerError;
     }
 
     static class AcquisitionChannels
@@ -80,11 +82,15 @@ namespace ArtCapture
             return Execute(scope, ticket, round, onCard, null);
         }
 
-        public static List<HardwareCard> Execute(IArtScope scope, object ticket, FrozenRound round, Action<HardwareCard> onCard, Action<int[]> onArmed, Action<int, string> onReadState = null)
+        public static List<HardwareCard> Execute(IArtScope scope, object ticket, FrozenRound round, Action<HardwareCard> onCard, Action<int[]> onArmed, Action<int, string> onReadState = null,
+            Action<Func<SoftwareTriggerResult>> onSoftwareTrigger = null)
         {
             List<HardwareCard> rows = new List<HardwareCard>();
             List<HandleUse> uses = new List<HandleUse>();
             long availableCells = RoundController.MaximumRoundCells;
+            int acceptingSoftwareTrigger = 1;
+            object contextGate = new object();
+            ExecutionContext context = null;
             try
             {
                 for (int i = 0; i < round.Cards.Count; i++)
@@ -174,6 +180,52 @@ namespace ArtCapture
                 }
                 if (round.Mode != 2 || (SlavesReady(uses, round) && uses.Exists(delegate(HandleUse u) { return u.Card.Index == round.MasterIndex && u.Started; })))
                 {
+                    if (onSoftwareTrigger != null && uses.Exists(u => u.Started && IsSoftwareTarget(round, u)))
+                    {
+                        // The caller dispatches from a different worker. Preserve the round's diagnostic context.
+                        context = ExecutionContext.Capture();
+                        onSoftwareTrigger(delegate
+                        {
+                            var result = new SoftwareTriggerResult();
+                            ContextCallback send = delegate
+                            {
+                                foreach (HandleUse use in uses)
+                                {
+                                    if (!IsSoftwareTarget(round, use)) continue;
+                                    lock (use.HandleGate)
+                                    {
+                                        if (Volatile.Read(ref acceptingSoftwareTrigger) == 0 || !use.Started || use.Closed ||
+                                            use.TriggeredInTime || use.Row.Error != null || scope.IsAttemptCancelled(ticket) || DeadlineReached(round))
+                                            continue;
+                                        int code = scope.SendSoftwareTrigger(use.Handle);
+                                        if (code >= 0)
+                                            result.Sent++;
+                                        else
+                                        {
+                                            use.LastSoftTriggerError = code;
+                                            if (result.ErrorCode == 0)
+                                            {
+                                                result.ErrorCode = code;
+                                                result.ErrorCardIndex = use.Card.Index;
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            ExecutionContext copy;
+                            lock (contextGate)
+                            {
+                                if (Volatile.Read(ref acceptingSoftwareTrigger) == 0) return result;
+                                copy = context == null ? null : context.CreateCopy();
+                            }
+                            using (copy)
+                            {
+                                if (copy == null) send(null);
+                                else ExecutionContext.Run(copy, send, null);
+                            }
+                            return result;
+                        });
+                    }
                     if (onArmed != null && scope != null && !scope.IsAttemptCancelled(ticket))
                     {
                         int[] started = uses.FindAll(u => u.Started).ConvertAll(u => u.Card.Index).ToArray();
@@ -184,6 +236,11 @@ namespace ArtCapture
             }
             finally
             {
+                Interlocked.Exchange(ref acceptingSoftwareTrigger, 0);
+                lock (contextGate)
+                {
+                    if (context != null) context.Dispose();
+                }
                 for (int i = 0; i < uses.Count; i++)
                 {
                     HandleUse use = uses[i];
@@ -197,6 +254,11 @@ namespace ArtCapture
                 }
             }
             return rows;
+        }
+
+        static bool IsSoftwareTarget(FrozenRound round, HandleUse use)
+        {
+            return use.Card.UsesSoftwareTrigger && (round.Mode != 2 || use.Card.Index == round.MasterIndex);
         }
 
         static string PrepareReadWindow(NativeArtScope scope, HandleUse use, FrozenRound round, long availableCells)
@@ -245,6 +307,8 @@ namespace ArtCapture
                     try
                     {
                         FollowCard(scope, ticket, round, current, master, onReadState);
+                        if (onReadState != null && IsSoftwareTarget(round, current) && current.Row.Error != null)
+                            onReadState(current.Card.Index, current.Row.Error);
                         if (onCard != null && current.Row.Success) onCard(current.Row);
                     }
                     catch (Exception ex)
@@ -292,19 +356,34 @@ namespace ArtCapture
             {
                 while (!scope.IsAttemptCancelled(ticket) && !DeadlineReached(round))
                 {
-                    bool triggered;
-                    use.Row.Error = native.ReadStatus(use.Handle, out triggered);
-                    if (use.Row.Error != null) return;
-                    if (triggered && !DeadlineReached(round))
+                    if (master != null && master != use && master.Card.UsesSoftwareTrigger && master.Row.Error != null)
                     {
-                        use.TriggeredInTime = true;
-                        break;
+                        use.Row.Error = "主卡触发失败";
+                        return;
+                    }
+                    lock (use.HandleGate)
+                    {
+                        if (use.Row.Error != null) return;
+                        bool triggered;
+                        use.Row.Error = native.ReadStatus(use.Handle, out triggered);
+                        if (use.Row.Error != null) return;
+                        if (triggered && !DeadlineReached(round))
+                        {
+                            use.TriggeredInTime = true;
+                            use.LastSoftTriggerError = 0;
+                            break;
+                        }
                     }
                     Thread.Sleep(TriggerPollDelay(round, 20));
                 }
                 if (!use.TriggeredInTime)
                 {
-                    use.Row.Error = scope.IsAttemptCancelled(ticket) ? "已取消" : "未触发";
+                    lock (use.HandleGate)
+                    {
+                        use.Row.Error = scope.IsAttemptCancelled(ticket) ? "已取消" : "未触发";
+                        if (use.LastSoftTriggerError < 0)
+                            use.Row.Error += "（最近一次软件触发失败：" + SdkError("SendSoftwareTrigger", use.LastSoftTriggerError) + "）";
+                    }
                     return;
                 }
             }
@@ -523,20 +602,23 @@ namespace ArtCapture
         static void ReleaseOnce(IArtScope scope, HandleUse use)
         {
             string errors = null;
-            if (use.Started)
+            lock (use.HandleGate)
             {
-                use.Started = false;
-                CleanupStep(scope.StopAcquisition, use.Handle, "StopAcquisition", ref errors);
-            }
-            if (use.Prepared)
-            {
-                use.Prepared = false;
-                CleanupStep(scope.ReleaseAcquisition, use.Handle, "ReleaseAcquisition", ref errors);
-            }
-            if (use.Inited && !use.Closed)
-            {
-                use.Closed = true;
-                CleanupStep(scope.Close, use.Handle, "Close", ref errors);
+                if (use.Started)
+                {
+                    use.Started = false;
+                    CleanupStep(scope.StopAcquisition, use.Handle, "StopAcquisition", ref errors);
+                }
+                if (use.Prepared)
+                {
+                    use.Prepared = false;
+                    CleanupStep(scope.ReleaseAcquisition, use.Handle, "ReleaseAcquisition", ref errors);
+                }
+                if (use.Inited && !use.Closed)
+                {
+                    use.Closed = true;
+                    CleanupStep(scope.Close, use.Handle, "Close", ref errors);
+                }
             }
             if (errors != null) throw new InvalidOperationException(errors);
         }
@@ -583,6 +665,10 @@ namespace ArtCapture
             if (code < 0) return SdkError("ConfigureHorizontalTiming", code);
             bool masterSlave = round.Mode == 2;
             bool master = masterSlave && card.Index == round.MasterIndex;
+            bool software = card.UsesSoftwareTrigger && (!masterSlave || master);
+            NativeArtScope native = scope as NativeArtScope;
+            if (software && native != null && !native.HasSoftwareTrigger)
+                return "运行库缺少软件触发接口（ArtScope_ConfigureTriggerSoftWare[Ex] / ArtScope_SendSoftwareTrigger）";
             bool digital = card.Trigger != null && (card.Trigger.IndexOf("数字") >= 0 || card.Trigger.IndexOf("PFI") >= 0);
             int slope = card.Edge != null && card.Edge.IndexOf("下降") >= 0 ? ArtScopeNames.TriggerNegative : ArtScopeNames.TriggerPositive;
             if (masterSlave)
@@ -590,7 +676,12 @@ namespace ArtCapture
                 code = scope.ConfigureTriggerSyncSrc(handle, ArtScopeNames.SyncLine0);
                 if (code < 0) return SdkError("ConfigureTriggerSyncSrc", code);
             }
-            if (digital && (!masterSlave || master))
+            if (software)
+            {
+                code = scope.ConfigureTriggerSoftware(handle, 0);
+                if (code < 0) return SdkError("ConfigureTriggerSoftWare", code);
+            }
+            else if (digital && (!masterSlave || master))
             {
                 code = scope.ConfigureTriggerDigital(handle, ArtScopeNames.TriggerPfi, slope);
                 if (code < 0) return SdkError("ConfigureTriggerDigital", code);

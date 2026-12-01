@@ -40,14 +40,14 @@ try {
     $rc.Start($round,$null)
     Wait-Audit { -not $rc.CanEndWait }
     $record = $rc.LastPublished()[0]
-    $targetFile = Join-Path $folder '第1张卡_第1轮.csv'
+    $targetFile = Join-Path $folder '第1槽_第1轮.csv'
     [IO.File]::WriteAllText("$targetFile.partial",'保留')
     $writeArgs = @($record.psobject.BaseObject,[string]$targetFile,1,$null)
     $signature = [Type[]]@($record.GetType(),[string],[int],[string].MakeByRefType())
     $write = $assembly.GetType('ArtCapture.CsvExport').GetMethod('TryWriteFile',$signature)
     if (-not $write.Invoke($null,$writeArgs)) { throw $writeArgs[3] }
     $lines = [IO.File]::ReadAllLines($targetFile)
-    $expected = @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)','0,125,-40,-40,-40','1,126,-39,-39,-39','2,127,-38,-38,-38','3,128,-37,-37,-37')
+    $expected = @('第1槽,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)','0,125,-40,-40,-40','1,126,-39,-39,-39','2,127,-38,-38,-38','3,128,-37,-37,-37')
     if (($lines -join '|') -ne ($expected -join '|')) { throw "交错缓冲至 CSV 错列 $lines" }
     if ([IO.File]::ReadAllText("$targetFile.partial") -ne '保留') { throw '覆盖了其他临时文件' }
     # Call the production exporter twice at the same destination using real worker threads.
@@ -87,7 +87,7 @@ public static class AuditConcurrentCsv {
     $historyPath = Join-Path $folder '历史快照.csv'
     $writeArgs = @($record.psobject.BaseObject,[string]$historyPath,2,$null)
     if (-not $write.Invoke($null,$writeArgs)) { throw '打开保存窗口期间旧记录失效' }
-    if ([IO.File]::ReadAllLines($historyPath)[0] -ne '第1张卡,第1轮,总采集轮次,2') { throw '历史文件首行与保存快照不一致' }
+    if ([IO.File]::ReadAllLines($historyPath)[0] -ne '第1槽,第1轮,总采集轮次,2') { throw '历史文件首行与保存快照不一致' }
     if ($rc.AllHistory().Count -ne 1) { throw '控制器仍持有多余历史波形' }
     # Keep the message pump alive during disk I/O and defer closing until both operations finish.
     $round.TotalPoints = 200000
@@ -99,7 +99,7 @@ public static class AuditConcurrentCsv {
         Invoke-Private $form OnSaveClick @($form,[EventArgs]::Empty)
         if ((Member $form activeExports) -ne 1) { throw '批量保存仍阻塞窗体' }
         Wait-Audit { (Member $form activeExports) -eq 0 }
-        if (-not (Test-Path -LiteralPath (Join-Path $folder '第1张卡_第3轮.csv'))) { throw '后台保存未完成' }
+        if (-not (Test-Path -LiteralPath (Join-Path $folder '第1槽_第3轮.csv'))) { throw '后台保存未完成' }
     } finally { $env:ARTCAPTURE_EXPORT_DIR = $previousDirectory }
     $round.TotalPoints = 4
     $round.Cards[0].ResourceName = 'SLOW'

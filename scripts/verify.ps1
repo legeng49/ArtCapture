@@ -35,6 +35,10 @@ if ($Stage -eq 'regression') {
         'settings-proportions.ps1' = @()
         'round019-stage.ps1' = @()
         'round020-stage.ps1' = @()
+        'round022-stage.ps1' = @()
+        'workflow-stage.ps1' = @()
+        'round023-stage.ps1' = @()
+        'round024-stage.ps1' = @()
     }
     foreach ($check in $checks.GetEnumerator()) {
         $script = Join-Path $PSScriptRoot $check.Key
@@ -287,7 +291,7 @@ function Assert-Sim($Map, [string]$Name, [int]$Count, [int]$StandardCount, [int]
         if ($card.Status.IndexOf('模拟', [StringComparison]::Ordinal) -lt 0) { Fail "$Name status $($card.Status)" }
         if ($card.Slot.IndexOf('模拟', [StringComparison]::Ordinal) -lt 0) { Fail "$Name slot $($card.Slot)" }
         if ($card.Unit -ne 'mV') { Fail "$Name threshold unit $($card.Unit)" }
-        if ($card.Sources -ne '模拟边沿/数字 PFI') { Fail "$Name sources $($card.Sources)" }
+        if ($card.Sources -ne '模拟边沿/数字 PFI/软件触发') { Fail "$Name sources $($card.Sources)" }
         if ($seen.ContainsKey($card.DeviceId)) { Fail "$Name duplicate id $($card.DeviceId)" }
         $seen[$card.DeviceId] = $true
         if ($card.Model -eq 'PXIe8586') {

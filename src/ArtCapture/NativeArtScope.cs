@@ -23,6 +23,9 @@ namespace ArtCapture
         SyncDelegate sync;
         EdgeDelegate edge;
         DigitalDelegate digital;
+        ModeDelegate software;
+        SoftwareExDelegate softwareEx;
+        HandleDelegate sendSoftware;
         ClockDelegate clock;
         ActualU32Delegate actualWfms;
         ActualU32Delegate actualLength;
@@ -37,6 +40,7 @@ namespace ArtCapture
         ErrorStringDelegate errorString;
 
         public bool LibraryLoaded { get; private set; }
+        public bool HasSoftwareTrigger { get { return sendSoftware != null && (softwareEx != null || software != null); } }
         public string LoadedPath { get; private set; }
 
         public IList<ScopeCall> Calls
@@ -77,6 +81,9 @@ namespace ArtCapture
             scope.sync = scope.Bind<SyncDelegate>("ArtScope_ConfigureTriggerSyncSrc");
             scope.edge = scope.Bind<EdgeDelegate>("ArtScope_ConfigureTriggerEdge");
             scope.digital = scope.Bind<DigitalDelegate>("ArtScope_ConfigureTriggerDigital");
+            scope.softwareEx = scope.Bind<SoftwareExDelegate>("ArtScope_ConfigureTriggerSoftWareEx");
+            scope.software = scope.Bind<ModeDelegate>("ArtScope_ConfigureTriggerSoftWare");
+            scope.sendSoftware = scope.Bind<HandleDelegate>("ArtScope_SendSoftwareTrigger");
             scope.clock = scope.Bind<ClockDelegate>("ArtScope_ConfigureClock");
             scope.actualWfms = scope.Bind<ActualU32Delegate>("ArtScope_ActualNumWfms");
             scope.actualLength = scope.Bind<ActualU32Delegate>("ArtScope_ActualRecordLength");
@@ -170,6 +177,18 @@ namespace ArtCapture
         {
             if (digital == null || handle == IntPtr.Zero) return -1;
             return ReportCall(handle, "ConfigureTriggerDigital", digital(handle, source, slope, 1, 0), "source=" + source + " slope=" + slope);
+        }
+
+        public int ConfigureTriggerSoftware(IntPtr handle, int autoTrigger)
+        {
+            return softwareEx != null
+                ? ReportCall(handle, "ConfigureTriggerSoftWareEx", softwareEx(handle, 1, autoTrigger), "count=1 auto=" + autoTrigger)
+                : ReportCall(handle, "ConfigureTriggerSoftWare", software == null ? -200215 : software(handle, autoTrigger), "auto=" + autoTrigger);
+        }
+
+        public int SendSoftwareTrigger(IntPtr handle)
+        {
+            return ReportCall(handle, "SendSoftwareTrigger", sendSoftware == null ? -200215 : sendSoftware(handle), "");
         }
 
         public int ConfigureClock(IntPtr handle, string clockSource, int masterExports)
@@ -462,6 +481,9 @@ namespace ArtCapture
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
         delegate int VerticalDelegate(IntPtr handle, string channels, int rangeCode, int offset, int coupling, int probe, ushort enabled);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int SoftwareExDelegate(IntPtr handle, int triggerCount, int autoTrigger);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int HorizontalDelegate(IntPtr handle, double rate, int length, double refPosition);

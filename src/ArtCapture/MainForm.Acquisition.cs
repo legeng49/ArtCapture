@@ -81,6 +81,11 @@ namespace ArtCapture
             });
         }
 
+        void OnSoftwareTriggerClick(object sender, EventArgs e)
+        {
+            if (softTriggerButton.Enabled) rounds.SendSoftwareTrigger();
+        }
+
         void OnEndWaitClick(object sender, EventArgs e)
         {
             rounds.EndWait();
@@ -357,10 +362,15 @@ namespace ArtCapture
             return "第" + record.CardIndex.ToString() + "张卡_第" + record.RoundNumber.ToString() + "轮";
         }
 
+        static string CsvFramePrefix(StoredRecord record)
+        {
+            return Path.GetFileNameWithoutExtension(CsvExport.FileName(record));
+        }
+
         static string CheckFrameFileName(StoredRecord record, string fileName, out string cleaned)
         {
             cleaned = null;
-            string prefix = FramePrefix(record);
+            string prefix = CsvFramePrefix(record);
             if (string.IsNullOrWhiteSpace(fileName))
             {
                 return "文件名必须以“" + prefix + "”开头。未写出文件。";
@@ -373,7 +383,7 @@ namespace ArtCapture
             string stem = name.Substring(0, name.Length - 4);
             if (!stem.StartsWith(prefix, StringComparison.Ordinal))
             {
-                return "文件名必须以“" + prefix + "”开头。当前名称与第" + record.CardIndex.ToString() + "张卡第" + record.RoundNumber.ToString() + "轮不符，未写出文件。";
+                return "文件名必须以“" + prefix + "”开头。当前名称与第" + record.CardIndex.ToString() + "槽第" + record.RoundNumber.ToString() + "轮不符，未写出文件。";
             }
             if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
@@ -432,13 +442,13 @@ namespace ArtCapture
                 ExportRecords(one, directory, "图框", totalAcquisitions);
                 return;
             }
-            string prefix = FramePrefix(record);
-            using (var dialog = new ExportDialog(this, "保存第" + record.CardIndex.ToString() + "张卡第" + record.RoundNumber.ToString() + "轮", 270))
+            string prefix = CsvFramePrefix(record);
+            using (var dialog = new ExportDialog(this, "保存第" + record.CardIndex.ToString() + "槽第" + record.RoundNumber.ToString() + "轮", 270))
             {
                 Label rule = new Label();
                 rule.Location = new Point(dialog.Px(16), dialog.Px(12));
                 rule.Size = new Size(dialog.Px(608), dialog.Px(40));
-                rule.Text = "第" + record.CardIndex + "张卡，第" + record.RoundNumber + "轮，总采集轮次 " + totalAcquisitions + "。\r\n文件名以“" + prefix + "”开头，可在后面加备注。";
+                rule.Text = "第" + record.CardIndex + "槽，第" + record.RoundNumber + "轮，总采集轮次 " + totalAcquisitions + "。\r\n文件名以“" + prefix + "”开头，可在后面加备注。";
                 Label dirCaption = new Label();
                 dirCaption.Text = "保存目录";
                 dirCaption.Location = new Point(dialog.Px(16), dialog.Px(56));
@@ -822,6 +832,7 @@ namespace ArtCapture
             if (openButton != null) openButton.Enabled = editable && !detectingCards;
             if(batchButton!=null)batchButton.Enabled=openButton.Enabled && session.Scope!=null && session.Scope.LibraryLoaded;
             ((ModernButton)saveButton).BadgeCount=rounds.CanSave?rounds.LastPublished().Count:0;saveButton.Invalidate();
+            softTriggerButton.Enabled = rounds.CanSendSoftwareTrigger && !detectingCards && offlineRecords == null && !closingAfterCleanup;
             startButton.Enabled = editable && !detectingCards && !writingAutomaticCsv && rounds.CanStart && SettingsAllowStart();
             bool canEditCards = editable && rows.Count >= 2;
             if (syncCards != null) syncCards.Enabled = canEditCards;

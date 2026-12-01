@@ -109,6 +109,7 @@ namespace ArtCapture
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.F6 && softTriggerButton.Enabled) { softTriggerButton.PerformClick(); return true; }
             if (keyData == Keys.Escape && draggedCard != null) { CancelCardDrag(); return true; }
             if (analysis != null)
             {
@@ -328,7 +329,7 @@ namespace ArtCapture
                 label.AutoSize = false;
                 label.Anchor = AnchorStyles.Left;
                 label.TextAlign = ContentAlignment.MiddleLeft;
-                int captionWidth = sidebar ? labelWidth : label.PreferredWidth;
+                int captionWidth = sidebar ? labelWidth : label.GetPreferredSize(Size.Empty).Width;
                 label.Size = new Size(captionWidth, Math.Max(sampleRate.Height, label.GetPreferredSize(new Size(captionWidth, 0)).Height));
                 label.Margin = new Padding(0, 0, Px(3), 0);
                 input.Anchor = AnchorStyles.Left;

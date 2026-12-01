@@ -11,7 +11,7 @@ namespace ArtCapture
         internal const int BufferSize = 65536;
         public static string FileName(StoredRecord record)
         {
-            return "第" + record.CardIndex.ToString(CultureInfo.InvariantCulture) + "张卡_第" + record.RoundNumber.ToString(CultureInfo.InvariantCulture) + "轮.csv";
+            return "第" + record.CardIndex.ToString(CultureInfo.InvariantCulture) + "槽_第" + record.RoundNumber.ToString(CultureInfo.InvariantCulture) + "轮.csv";
         }
 
         public static bool TryWrite(StoredRecord record, string directory, out string error)
@@ -140,7 +140,7 @@ namespace ArtCapture
         {
             writer.Write("第");
             writer.Write(record.CardIndex.ToString(CultureInfo.InvariantCulture));
-            writer.Write("张卡,第");
+            writer.Write("槽,第");
             writer.Write(record.RoundNumber.ToString(CultureInfo.InvariantCulture));
             writer.Write("轮");
             if (totalAcquisitions.HasValue)

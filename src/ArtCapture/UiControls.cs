@@ -68,21 +68,44 @@ namespace ArtCapture
 
     sealed class FieldLabel : Label
     {
+        const TextFormatFlags FieldText = TextFormatFlags.Left | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+
+        TextFormatFlags LayoutFlags(Graphics graphics, int width)
+        {
+            int singleWidth = TextRenderer.MeasureText(graphics, Text, Font, Size.Empty,
+                FieldText | TextFormatFlags.SingleLine).Width;
+            return Text.IndexOfAny(new[] { '\r', '\n' }) < 0 && (width == 0 || width >= singleWidth)
+                ? FieldText | TextFormatFlags.SingleLine : FieldText | TextFormatFlags.WordBreak;
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            if (AutoSize || string.IsNullOrEmpty(Text)) return base.GetPreferredSize(proposedSize);
+            using (var graphics = IsHandleCreated ? CreateGraphics() : Graphics.FromHwnd(IntPtr.Zero))
+            {
+                int width = proposedSize.Width == 0 ? 0 : Math.Max(1, proposedSize.Width - Padding.Horizontal);
+                var textSize = TextRenderer.MeasureText(graphics, Text, Font, new Size(width, 0), LayoutFlags(graphics, width));
+                return textSize + Padding.Size;
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (Enabled) { base.OnPaint(e); return; }
-            var area = ClientRectangle;
-            var flags = TextFormatFlags.Left | TextFormatFlags.NoPrefix;
-            if (AutoSize)
-                flags |= TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
+            if (Enabled && AutoSize) { base.OnPaint(e); return; }
+            var area = Rectangle.FromLTRB(Padding.Left, Padding.Top, ClientSize.Width - Padding.Right,
+                ClientSize.Height - Padding.Bottom);
+            if (area.Width <= 0 || area.Height <= 0) return;
+            var flags = LayoutFlags(e.Graphics, area.Width);
+            if ((flags & TextFormatFlags.SingleLine) != 0)
+                flags |= TextFormatFlags.VerticalCenter;
             else
             {
-                flags |= TextFormatFlags.WordBreak;
-                int height = TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(area.Width, int.MaxValue), flags).Height;
-                area.Y += Math.Max(0, (area.Height - height) / 2);
-                area.Height = Math.Max(0, ClientSize.Height - area.Y);
+                int height = TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(area.Width, 0), flags).Height;
+                int offset = Math.Max(0, (area.Height - height) / 2);
+                area.Y += offset;
+                area.Height -= offset;
             }
-            TextRenderer.DrawText(e.Graphics, Text, Font, area, UiTheme.Current.TextDisabled, flags);
+            TextRenderer.DrawText(e.Graphics, Text, Font, area, Enabled ? ForeColor : UiTheme.Current.TextDisabled, flags);
         }
     }
 

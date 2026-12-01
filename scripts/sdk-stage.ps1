@@ -82,6 +82,74 @@ foreach ($scenario in 'READBACK_STALL','READBACK_RETRY_OK','NAN_VOLTAGE','INF_VO
 }
 Write-Output '真实采集路径的成功、等待超时与后台读线程诊断均通过'
 
+foreach ($check in 'ArtScope_ConfigureTriggerSoftWare','ArtScope_ConfigureTriggerSoftWareEx','ArtScope_SendSoftwareTrigger',
+    '软件触发 Recording 单卡、独立全软、混编、主从 OK','SOFT_MANUAL 等待并读回（DMA 对齐） OK',
+    'SOFT_MANUAL 取消与释放后安全派发 OK','软件触发 ExecutionContext 流抑制 OK',
+    'SOFT_ERROR_RETRY 主从重试成功 OK','FAIL_SOFT_SEND_TIMEOUT 截止保留错误 OK',
+    'FAIL_SOFT_SEND_CANCEL 取消保留错误 OK','SOFT_RETRY 可再次发送 OK') {
+    if (!$text.Contains($check)) { Fail "软件触发自测缺少 $check" }
+}
+foreach ($scenario in 'SOFT_MANUAL_DMA_MIDDLE','SOFT_MANUAL_CANCEL','SOFT_RETRY','SOFT_ERROR_RETRY','FAIL_SOFT_SEND_TIMEOUT','FAIL_SOFT_SEND_CANCEL') {
+    $pattern = "\bresource=$scenario\b"
+    $bodies = @($captureReports | Where-Object { $_ -match $pattern })
+    if ($bodies.Count -ne 1) { Fail "$scenario 缺少唯一采集日志" }
+    $body = $bodies[0]
+    if ($scenario -eq 'SOFT_ERROR_RETRY') {
+        $master = [regex]::Match($body, 'handle=(\d+) ArtScope_init code=0 resource=SOFT_ERROR_RETRY\b').Groups[1].Value
+        $sends = @($body -split "\r?\n" | Where-Object { $_ -match 'ArtScope_SendSoftwareTrigger code=' })
+        if (!$master -or $sends.Count -ne 2 -or @($sends -notmatch "handle=$master ArtScope_").Count -ne 0 -or
+            !$body.Contains('result card=2 OK') -or !$body.Contains('result card=3 OK')) {
+            Fail '主从重试未全部读回或向从卡发出软件触发'
+        }
+        $body = ($body -split "\r?\n" | Where-Object { $_ -notmatch 'handle=' -or $_ -match "handle=$master " }) -join "`n"
+    }
+    $order = @('ArtScope_ConfigureTriggerSoftWareEx code=0 count=1 auto=0',
+        'ArtScope_StartAcquisition code=0','enable=1 trigger=0 complete=0')
+    switch ($scenario) {
+        'SOFT_MANUAL_CANCEL' {
+            if ($body.Contains('ArtScope_SendSoftwareTrigger') -or $body.Contains('ArtScope_FetchVoltage')) {
+                Fail '先取消及释放后尝试派发时仍调用 SDK 触发或读回'
+            }
+        }
+        {$_ -like 'FAIL_SOFT_SEND_*'} {
+            $order += 'ArtScope_SendSoftwareTrigger code=-200215','ArtScope_SendSoftwareTrigger code=-200215'
+            $reason = if ($scenario -eq 'FAIL_SOFT_SEND_CANCEL') { '已取消' } else { '未触发' }
+            if ($body.Contains('ArtScope_FetchVoltage') -or !$body.Contains("result card=1 $reason（最近一次软件触发失败：ArtScope_SendSoftwareTrigger (SDK -200215)）")) {
+                Fail '持续发送失败的终止结果缺少最近错误，或错误读回'
+            }
+        }
+        default {
+            $send = 'ArtScope_SendSoftwareTrigger code=0'
+            if ($scenario -eq 'SOFT_ERROR_RETRY') { $order += 'ArtScope_SendSoftwareTrigger code=-200215' }
+            $order += $send
+            if ($scenario -eq 'SOFT_RETRY') { $order += $send }
+            $order += 'enable=1 trigger=1 complete=1','ArtScope_FetchVoltage code=0'
+            if (!$body.Contains('result card=1 OK')) { Fail "$scenario 未完成读回" }
+        }
+    }
+    $order += 'ArtScope_StopAcquisition code=0','ArtScope_ReleaseAcquisition code=0','ArtScope_Close code=0'
+    if ($scenario -eq 'SOFT_MANUAL_CANCEL') { $order += 'stale dispatch sent=0 code=0' }
+    $next = 0
+    foreach ($entry in $order) {
+        $idx = $body.IndexOf($entry,$next,[StringComparison]::Ordinal)
+        if ($idx -lt 0) { Fail "$scenario 诊断项缺失或乱序 $entry" }
+        $next = $idx + $entry.Length
+    }
+    if ($scenario -eq 'SOFT_MANUAL_DMA_MIDDLE' -and !$body.Contains('N=8 referencePercent=25')) {
+        Fail '预触发 DMA 对齐没有按 8 点、25% 重配'
+    }
+    if ($env:ARTCAPTURE_ROUND023_EVIDENCE) {
+        $file = Get-ChildItem -LiteralPath $captureFolder -Filter 'capture-*.txt' |
+            Where-Object { $_.Name -notin $previousLogs -and [IO.File]::ReadAllText($_.FullName) -match $pattern } |
+            Select-Object -First 1
+        Copy-Item -LiteralPath $file.FullName -Destination $env:ARTCAPTURE_ROUND023_EVIDENCE
+    }
+    Write-Output "$scenario 软件触发等待、发送与句柄释放诊断通过"
+}
+if ($env:ARTCAPTURE_ROUND023_EVIDENCE) {
+    Copy-Item -LiteralPath $log -Destination (Join-Path $env:ARTCAPTURE_ROUND023_EVIDENCE 'sdk-selftest.log') -Force
+}
+
 foreach ($part in @('参与卡子集保留卡号与硬件启动次序 OK', '拒绝未参与的主卡 OK')) {
     if (!$text.Contains($part)) { Fail "sdk log missing [$part]" }
 }

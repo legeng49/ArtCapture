@@ -33,7 +33,7 @@ namespace ArtCapture
         ComboBox targetCombo;
         Label modeHint;
         Label actionNote;
-        Button startButton, syncCards;
+        Button startButton, softTriggerButton, syncCards;
         ModernButton linkCardEdits;
         readonly ToolTip toolbarTips = new ToolTip();
         Button endButton;
@@ -116,6 +116,7 @@ namespace ArtCapture
                 int row1H = modeCombo.Height;
                 int row2H = Px(24);
                 int height = NeedsStackedToolbar(ClientSize.Width) ? row1H * 2 + row2H + Px(14) : row1H + row2H + Px(12);
+                if (ClientSize.Width < Px(650)) height += row1H + Px(4);
                 toolbar.SetBounds(0, 0, ClientSize.Width, height);
                 workspace.SetBounds(0, height, ClientSize.Width, Math.Max(1, ClientSize.Height - height));
             };
@@ -204,13 +205,18 @@ namespace ArtCapture
             return banner;
         }
 
+        int ToolbarActionWidth(Control item, bool narrow)
+        {
+            return Px(item == saveButton ? (narrow ? 84 : 98) : (narrow ? 62 : 80));
+        }
+
         bool NeedsStackedToolbar(int width)
         {
-            int gaps = 6 * Px(8) + Px(7);
+            int gaps = 6 * Px(8) + 2 * Px(4);
             int left = settingsButton.Width + sourceBadge.Width + modeLabel.PreferredWidth +
-                modeCombo.Width + targetCaption.PreferredWidth + Px(140);
+                modeCombo.Width + targetCaption.PreferredWidth + Px(112);
             int actions = toolbarActions.Controls.Cast<Control>().Sum(c =>
-                Px(c == saveButton ? 106 : 86) + c.Margin.Horizontal);
+                ToolbarActionWidth(c, false) + c.Margin.Horizontal);
             return width < left + gaps + actions;
         }
 
@@ -265,20 +271,27 @@ namespace ArtCapture
             startButton.ForeColor = Color.White;
             startButton.FlatStyle = FlatStyle.Flat;
             startButton.FlatAppearance.BorderSize = 0;
+            softTriggerButton = MakeActionButton("软件触发");
+            softTriggerButton.AccessibleName = "发送软件触发";
+            ((ModernButton)softTriggerButton).Role = ButtonRole.Primary;
+            softTriggerButton.Font = startButton.Font;
             endButton = MakeActionButton("结束等待");
             saveButton = MakeActionButton("保存全部");
             ((ModernButton)startButton).Role=ButtonRole.Primary;
             ((ModernButton)endButton).Role=ButtonRole.Danger;
             actions.Controls.Add(startButton);
+            actions.Controls.Add(softTriggerButton);
             actions.Controls.Add(endButton);
             actions.Controls.Add(saveButton);
 
             startButton.Click += OnStartClick;
+            softTriggerButton.Click += OnSoftwareTriggerClick;
             endButton.Click += OnEndWaitClick;
             saveButton.Click += OnSaveClick;
             ToolTip tips = toolbarTips;
             Disposed += delegate { toolbarTips.Dispose(); };
             tips.SetToolTip(startButton, "按当前模式开始一轮采集，采集设置将锁定至本轮结束并释放板卡。");
+            tips.SetToolTip(softTriggerButton, "向当前等待中的软件触发卡发送触发信号 (F6)");
             tips.SetToolTip(endButton, "立即发布已经读完的卡，并取消仍在等待的卡。");
             tips.SetToolTip(saveButton, "将本轮已完成的采集卡分别保存为 CSV。");
 
@@ -341,7 +354,7 @@ namespace ArtCapture
             foreach (Control item in actions.Controls)
             {
                 item.Margin = new Padding(Px(4), 0, 0, 0);
-                item.Size = new Size(Px(item == saveButton ? 98 : 80), modeCombo.Height);
+                item.Size = new Size(ToolbarActionWidth(item, false), modeCombo.Height);
             }
             bar.SizeChanged += delegate
             {
@@ -352,11 +365,12 @@ namespace ArtCapture
                 bool stacked = NeedsStackedToolbar(w);
                 int actionY = stacked ? row1Y + row1H + Px(4) : row1Y;
                 bool narrow=w<Px(650);
+                softTriggerButton.Text = narrow ? "软触发" : "软件触发";
                 foreach (Control item in actions.Controls)
-                    item.Size = new Size(Px(item == saveButton ? (narrow ? 88 : 98) : (narrow ? 70 : 80)), row1H);
+                    item.Size = new Size(ToolbarActionWidth(item, narrow), row1H);
                 int actionWidth = actions.Controls.Cast<Control>().Sum(c => c.Width + c.Margin.Horizontal);
                 actions.Padding=Padding.Empty;actions.SetBounds(w-gap-actionWidth,actionY,actionWidth,row1H);
-                int statusY=actionY+row1H+Px(4);
+                int statusY = actionY + (narrow ? 2 : 1) * (row1H + Px(4));
                 settingsButton.SetBounds(gap,narrow?actionY:row1Y,Px(82),row1H);
                 source.SetBounds(narrow?w-gap-Px(74):settingsButton.Right+gap,row1Y,Px(74),row1H);
                 int labelY = row1Y + Math.Max(0, (row1H - modeLabel.PreferredHeight) / 2);
@@ -606,7 +620,7 @@ namespace ArtCapture
             if (mode == 2)
             {
                 targetCaption.Text = "主卡";
-                modeHint.Text = "从卡接收主卡转发的同一触发。主卡可选 CH0～CH7 的阈值（mV）和边沿，或数字 PFI。";
+                modeHint.Text = "从卡接收主卡转发的同一触发。主卡可选模拟边沿、数字 PFI 或软件触发。";
             }
             else if (mode == 1)
             {
@@ -1002,6 +1016,7 @@ namespace ArtCapture
             Add(builder, "controlBoard", controlBoardLabel.Text);
             Add(builder, "plotFrameCount", CountPlotFrames(this).ToString(CultureInfo.InvariantCulture));
             Add(builder, "startEnabled", startButton.Enabled ? "true" : "false");
+            Add(builder, "softTriggerEnabled", softTriggerButton.Enabled ? "true" : "false");
             Add(builder, "endWaitEnabled", endButton.Enabled ? "true" : "false");
             Add(builder, "saveAllEnabled", saveButton.Enabled ? "true" : "false");
             Add(builder, "actionNote", actionNote.Text);

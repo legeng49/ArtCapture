@@ -108,19 +108,28 @@ function Set-ExportChannel($win) {
     if (-not [ExportUi]::ClickText($handle, '4通道')) { Fail 'missing four-channel mode button' }
 }
 
-function Show-Legend($win, [string]$name) {
-    $element = Get-Named $win $name
-    if (-not $element) { Fail "checkbox missing: $name" }
-    $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+function Set-Legend($win, [string]$name, [System.Windows.Automation.ToggleState]$state) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $lastClick = -1000
+    do {
+        $element = Get-Named $win $name
+        if ($element -and $element.Current.IsEnabled) {
+            $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState -eq $state) { return }
+            $handle = [IntPtr]$element.Current.NativeWindowHandle
+            if ($handle -ne [IntPtr]::Zero -and $clock.ElapsedMilliseconds - $lastClick -ge 1000) {
+                # Drive the checkbox's native click and re-read the live accessibility state.
+                [void][ExportUi]::SendMessage($handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                $lastClick = $clock.ElapsedMilliseconds
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 8)
+    Fail "checkbox $name did not reach $state"
 }
 
-function Hide-Legend($win, [string]$name) {
-    $element = Get-Named $win $name
-    if (-not $element) { Fail "checkbox missing: $name" }
-    $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) { $toggle.Toggle() }
-}
+function Show-Legend($win, [string]$name) { Set-Legend $win $name On }
+function Hide-Legend($win, [string]$name) { Set-Legend $win $name Off }
 
 function Assert-Csv([string]$path, [string]$header, [string]$columns) {
     if (-not (Test-Path -LiteralPath $path)) { Fail "missing csv $path" }
@@ -128,7 +137,7 @@ function Assert-Csv([string]$path, [string]$header, [string]$columns) {
     if ($lines.Count -ne 12) { Fail "$path line count $($lines.Count)" }
     if ($lines[0] -ne $header) { Fail "$path header [$($lines[0])]" }
     if ($lines[1] -ne $columns) { Fail "$path columns [$($lines[1])]" }
-    $identity = [regex]::Match($header, '^第(\d+)张卡,第(\d+)轮')
+    $identity = [regex]::Match($header, '^第(\d+)槽,第(\d+)轮')
     $stamp = 1000 * [int]$identity.Groups[2].Value + [int]$identity.Groups[1].Value
     $expected = @(0..9 | ForEach-Object {
         $value = $stamp + $_
@@ -318,11 +327,20 @@ function Get-Named($win, [string]$name) {
     return $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
 }
 
+function Get-ExportBounds($element) {
+    $handle = [IntPtr]$element.Current.NativeWindowHandle
+    $native = New-Object DialogDrive+RECT
+    if ($handle -ne [IntPtr]::Zero -and [DialogDrive]::GetWindowRect($handle,[ref]$native)) {
+        return [Drawing.Rectangle]::FromLTRB($native.Left,$native.Top,$native.Right,$native.Bottom)
+    }
+    return $element.Current.BoundingRectangle
+}
+
 function Assert-Inside([string]$what, $rect) {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     if ($rect.Width -lt 8 -or $rect.Height -lt 8) { Fail "$what has no size" }
     if ($rect.Left -lt ($area.Left - 4) -or $rect.Top -lt ($area.Top - 4) -or $rect.Right -gt ($area.Right + 4) -or $rect.Bottom -gt ($area.Bottom + 4)) {
-        Fail "$what outside work area"
+        Fail "$what outside work area target=[$rect] screen=[$area]"
     }
 }
 
@@ -389,12 +407,12 @@ function Scroll-IntoView($win, [string]$name) {
         Fail "view timeout: pane=[$areaName] target=[$name] settingsView=[$caption] clicked=$clicked paneFound=$([bool]$work) elapsedMs=$($timer.ElapsedMilliseconds)"
     }
     $panel = [IntPtr]$work.Current.NativeWindowHandle
-    $first = $target.Current.BoundingRectangle
-    $firstView = $work.Current.BoundingRectangle
+    $first = Get-ExportBounds $target
+    $firstView = Get-ExportBounds $work
     $previousTop = $first.Top
     for ($i = 0; $i -lt 16; $i++) {
-        $rect = $target.Current.BoundingRectangle
-        $view = $work.Current.BoundingRectangle
+        $rect = Get-ExportBounds $target
+        $view = Get-ExportBounds $work
         if ($rect.Width -gt 8 -and $rect.Height -gt 8 -and $rect.Top -ge ($view.Top - 1) -and $rect.Bottom -le ($view.Bottom + 1)) {
             Assert-Inside $name $rect
             return $rect
@@ -407,12 +425,12 @@ function Scroll-IntoView($win, [string]$name) {
         if ($steps -gt 24) { $steps = 24 }
         for ($n = 0; $n -lt $steps; $n++) { [DialogDrive]::Line($panel, $code) }
         Start-Sleep -Milliseconds 30
-        $moved = $target.Current.BoundingRectangle.Top
+        $moved = (Get-ExportBounds $target).Top
         if ([Math]::Abs($moved - $before) -lt 3 -and $i -gt 1) { break }
         $previousTop = $moved
     }
-    $end = $target.Current.BoundingRectangle
-    $endView = $work.Current.BoundingRectangle
+    $end = Get-ExportBounds $target
+    $endView = Get-ExportBounds $work
     Fail ("could not scroll $name into the work area startTop=$($first.Top) startBottom=$($first.Bottom) viewTop=$($firstView.Top) viewBottom=$($firstView.Bottom) endTop=$($end.Top) endBottom=$($end.Bottom) viewTop2=$($endView.Top) viewBottom2=$($endView.Bottom) lastMoveTop=$previousTop")
 }
 
@@ -605,7 +623,7 @@ function Open-FrameMenu($win, [string]$frameName) {
 
 }
 
-function Read-Axis($win, [string]$card) {
+function Read-Axis($win, [string]$card, [switch]$AllowMissing) {
     $prefix = '纵轴mV 第' + $card + '张卡'
     $req = New-Object System.Windows.Automation.CacheRequest
     $req.Add([System.Windows.Automation.AutomationElement]::NameProperty)
@@ -617,7 +635,17 @@ function Read-Axis($win, [string]$card) {
             if ($name.StartsWith($prefix)) { return $name }
         }
     } finally { $ctx.Dispose() }
-    Fail "axis missing for card $card"
+    if (!$AllowMissing) { Fail "axis missing for card $card" }
+}
+
+function Wait-Axis($win, [string]$card, [string]$expected) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $axis = Read-Axis $win $card -AllowMissing
+        if ($axis -ceq $expected) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 8)
+    Fail "card $card axis [$axis], expected [$expected]"
 }
 
 function Save-Batch([string]$directory, $proc, [switch]$CheckInput) {
@@ -641,7 +669,7 @@ try {
     Click-Export $run.Proc '开始采集'
     Wait-ExportLine $run.Win '记录摘要：' '标记1005' 15 'five fixture'
     $start = Get-Named $run.Win '开始采集'
-    Assert-Inside '开始采集' $start.Current.BoundingRectangle
+    Assert-Inside '开始采集' (Get-ExportBounds $start)
     Use-CardRange $run.Win '卡设置第1张卡' | Out-Null
     Use-CardRange $run.Win '卡设置第5张卡' | Out-Null
     $first = Scroll-IntoView $run.Win '图框第1张卡'
@@ -672,14 +700,10 @@ try {
     $axisBoth = Read-Axis $run.Win '3'
     if ($axisBoth -ne '纵轴mV 第3张卡 -2005 2012') { Fail "axis before hide [$axisBoth]" }
     Hide-Legend $run.Win 'legend3CH2'
-    Start-Sleep -Milliseconds 200
-    $axisHidden = Read-Axis $run.Win '3'
-    if ($axisHidden -ne $axisBoth) { Fail "CH0/CH1/CH3 should still show the same axis [$axisHidden]" }
-    $legend = Get-Named $run.Win 'legend3CH2'
-    if ($legend.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) { Fail 'CH2 remained visible' }
+    Wait-Axis $run.Win '3' $axisBoth
     Save-Batch $batch $run.Proc -CheckInput
     $files = @(Get-ChildItem -LiteralPath $batch -Filter '*.csv' | Select-Object -ExpandProperty Name)
-    if ($files.Count -ne 1 -or $files[0] -ne '第3张卡_第2轮.csv') {
+    if ($files.Count -ne 1 -or $files[0] -ne '第3槽_第2轮.csv') {
         $notes = New-Object System.Collections.Generic.List[string]
         $allNotes = $run.Win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         foreach ($el in $allNotes) {
@@ -690,57 +714,55 @@ try {
         }
         Fail ("batch files: [" + ($files -join ',') + "] notes: " + ($notes -join ' | '))
     }
-    Assert-Csv (Join-Path $batch '第3张卡_第2轮.csv') '第3张卡,第2轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
-    $before = [System.IO.File]::ReadAllText((Join-Path $batch '第3张卡_第2轮.csv'), [System.Text.Encoding]::UTF8)
+    Assert-Csv (Join-Path $batch '第3槽_第2轮.csv') '第3槽,第2轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    $before = [System.IO.File]::ReadAllText((Join-Path $batch '第3槽_第2轮.csv'), [System.Text.Encoding]::UTF8)
     Save-Batch $batch $run.Proc
-    $after = [System.IO.File]::ReadAllText((Join-Path $batch '第3张卡_第2轮.csv'), [System.Text.Encoding]::UTF8)
+    $after = [System.IO.File]::ReadAllText((Join-Path $batch '第3槽_第2轮.csv'), [System.Text.Encoding]::UTF8)
     if ($before -ne $after) { Fail 'existing csv content changed' }
-    Assert-Csv (Join-Path $batch '第3张卡_第2轮.csv') '第3张卡,第2轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    Assert-Csv (Join-Path $batch '第3槽_第2轮.csv') '第3槽,第2轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
     $partial = @(Get-ChildItem -LiteralPath $batch -Filter '*.partial')
     if ($partial.Count -ne 0) { Fail 'partial csv left behind' }
     Show-Legend $run.Win 'legend3CH2'
-    Start-Sleep -Milliseconds 200
-    $axisShown = Read-Axis $run.Win '3'
-    if ($axisShown -ne $axisBoth -or $legend.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { Fail "CH2 failed to restore [$axisShown]" }
+    Wait-Axis $run.Win '3' $axisBoth
     Open-FrameMenu $run.Win '图框第5张卡'
     Cancel-Save
     Start-Sleep -Milliseconds 200
     Open-FrameMenu $run.Win '图框第1张卡'
-    $saveDialog = Wait-Dialog @('保存第1张卡第1轮') 8
+    $saveDialog = Wait-Dialog @('保存第1槽第1轮') 8
     Reject-FrameName $saveDialog '复测.csv' (Join-Path $history '复测.csv')
-    Reject-FrameName $saveDialog '第5张卡_第9轮.csv' (Join-Path $history '第5张卡_第9轮.csv')
+    Reject-FrameName $saveDialog '第5槽_第9轮.csv' (Join-Path $history '第5槽_第9轮.csv')
     Set-DialogEdit $saveDialog '导出目录输入' $history
-    Set-DialogEdit $saveDialog '导出文件名输入' '第1张卡_第1轮_复测.csv'
+    Set-DialogEdit $saveDialog '导出文件名输入' '第1槽_第1轮_复测.csv'
     Set-DialogEdit $saveDialog '导出目录输入' ''
     Press-DialogButton $saveDialog '确定'
     Start-Sleep -Milliseconds 250
     if (-not [DialogDrive]::IsWindowVisible($saveDialog)) { Fail 'cleared frame directory closed the dialog' }
     if (-not (Dialog-Contains $saveDialog '请选择目录')) { Fail 'cleared frame directory had no prompt' }
-    if (Test-Path -LiteralPath (Join-Path $history '第1张卡_第1轮_复测.csv')) { Fail 'cleared frame directory still wrote a csv' }
+    if (Test-Path -LiteralPath (Join-Path $history '第1槽_第1轮_复测.csv')) { Fail 'cleared frame directory still wrote a csv' }
     Set-DialogEdit $saveDialog '导出目录输入' $history
-    Set-DialogEdit $saveDialog '导出文件名输入' '第1张卡_第1轮_复测.csv'
+    Set-DialogEdit $saveDialog '导出文件名输入' '第1槽_第1轮_复测.csv'
     Press-DialogButton $saveDialog '确定'
     Wait-DialogClosed $saveDialog 'legal note'
-    $custom = Join-Path $history '第1张卡_第1轮_复测.csv'
-    Assert-Csv $custom '第1张卡,第1轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    $custom = Join-Path $history '第1槽_第1轮_复测.csv'
+    Assert-Csv $custom '第1槽,第1轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
     $keptBytes = [System.IO.File]::ReadAllBytes($custom)
     Open-FrameMenu $run.Win '图框第1张卡'
-    $saveDialog = Wait-Dialog @('保存第1张卡第1轮') 8
+    $saveDialog = Wait-Dialog @('保存第1槽第1轮') 8
     Set-DialogEdit $saveDialog '导出目录输入' $history
-    Set-DialogEdit $saveDialog '导出文件名输入' '第1张卡_第1轮_复测.csv'
+    Set-DialogEdit $saveDialog '导出文件名输入' '第1槽_第1轮_复测.csv'
     Press-DialogButton $saveDialog '确定'
     Start-Sleep -Milliseconds 300
     if (-not (Dialog-Contains $saveDialog '已保留原文件')) { Fail 'existing note file was not kept' }
     Press-DialogButton $saveDialog '取消'
     $again = [System.IO.File]::ReadAllBytes($custom)
     if ($keptBytes.Length -ne $again.Length) { Fail 'renamed csv was overwritten' }
-    Assert-Csv $custom '第1张卡,第1轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
-    $canonical = Join-Path $history '第1张卡_第1轮.csv'
+    Assert-Csv $custom '第1槽,第1轮,总采集轮次,2' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    $canonical = Join-Path $history '第1槽_第1轮.csv'
     [System.IO.File]::WriteAllText($canonical, "原样保留`r`n", (New-Object System.Text.UTF8Encoding $true))
     Open-FrameMenu $run.Win '图框第1张卡'
-    $saveDialog = Wait-Dialog @('保存第1张卡第1轮') 8
+    $saveDialog = Wait-Dialog @('保存第1槽第1轮') 8
     Set-DialogEdit $saveDialog '导出目录输入' $history
-    Set-DialogEdit $saveDialog '导出文件名输入' '第1张卡_第1轮.csv'
+    Set-DialogEdit $saveDialog '导出文件名输入' '第1槽_第1轮.csv'
     Press-DialogButton $saveDialog '确定'
     Start-Sleep -Milliseconds 300
     if (-not (Dialog-Contains $saveDialog '已保留原文件')) { Fail 'different csv was not kept' }
@@ -749,7 +771,7 @@ try {
     Press-DialogButton $saveDialog '取消'
     Start-Sleep -Milliseconds 200
     $names = @(Get-ChildItem -LiteralPath $history -Filter '*.csv' | Select-Object -ExpandProperty Name)
-    if ($names -contains '复测.csv' -or $names -contains '第5张卡_第9轮.csv') { Fail ("bad names written " + ($names -join ',')) }
+    if ($names -contains '复测.csv' -or $names -contains '第5槽_第9轮.csv') { Fail ("bad names written " + ($names -join ',')) }
     if ($names.Count -ne 2) { Fail ("history files " + ($names -join ',')) }
     Write-Output 'round2 csv ok'
 } finally { Stop-Export $run }
@@ -768,8 +790,8 @@ try {
     Save-Batch $fourDir $run.Proc
     $files = @(Get-ChildItem -LiteralPath $fourDir -Filter '*.csv' | Select-Object -ExpandProperty Name)
     if ($files.Count -ne 4) { Fail ("four-of-five count " + $files.Count + " " + ($files -join ',')) }
-    if ($files -contains '第5张卡_第1轮.csv') { Fail 'fifth card was exported' }
-    Assert-Csv (Join-Path $fourDir '第1张卡_第1轮.csv') '第1张卡,第1轮,总采集轮次,1' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    if ($files -contains '第5槽_第1轮.csv') { Fail 'fifth card was exported' }
+    Assert-Csv (Join-Path $fourDir '第1槽_第1轮.csv') '第1槽,第1轮,总采集轮次,1' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
     Write-Output 'four-of-five ok'
 } finally { Stop-Export $run }
 
@@ -790,7 +812,7 @@ try {
     Save-Batch $all4 $run.Proc
     $files = @(Get-ChildItem -LiteralPath $all4 -Filter '*.csv' | Select-Object -ExpandProperty Name)
     if ($files.Count -ne 4) { Fail ("four-card count " + $files.Count) }
-    Assert-Csv (Join-Path $all4 '第1张卡_第1轮.csv') '第1张卡,第1轮,总采集轮次,1' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
+    Assert-Csv (Join-Path $all4 '第1槽_第1轮.csv') '第1槽,第1轮,总采集轮次,1' '采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)'
     Write-Output 'four-card csv ok'
 } finally { Stop-Export $run }
 
@@ -804,19 +826,18 @@ try {
     [ExportCombo]::Select($run.Proc.MainWindowHandle, 0, 1)
     Click-Export $run.Proc '开始采集'
     Wait-ExportLine $run.Win '记录摘要：' '标记1001' 10 'single point'
+    Scroll-IntoView $run.Win '图框第1张卡' | Out-Null
     $axis = Read-Axis $run.Win '1'
     if ($axis.IndexOf('250', [StringComparison]::Ordinal) -lt 0 -or $axis.IndexOf('-125.5', [StringComparison]::Ordinal) -lt 0) { Fail "point axis [$axis]" }
     Hide-Legend $run.Win 'legend1CH2'
-    Start-Sleep -Milliseconds 200
-    $hidden = Read-Axis $run.Win '1'
-    if ($hidden -ne '纵轴mV 第1张卡 0 250') { Fail "point hidden axis [$hidden]" }
+    Wait-Axis $run.Win '1' '纵轴mV 第1张卡 0 250'
     Show-Legend $run.Win 'legend1CH2'
-    Start-Sleep -Milliseconds 200
+    Wait-Axis $run.Win '1' $axis
     Scroll-IntoView $run.Win '图框第1张卡' | Out-Null
     Save-Shot $run.Proc (Join-Path $shotRoot '单点-第1卡.png')
     $pointDir = Join-Path $shapes 'point'
     Save-Batch $pointDir $run.Proc
-    Assert-Exact (Join-Path $pointDir '第1张卡_第1轮.csv') @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)','0,250,0,-125.5,0')
+    Assert-Exact (Join-Path $pointDir '第1槽_第1轮.csv') @('第1槽,第1轮,总采集轮次,1','采样点序号,CH0(mV),CH1(mV),CH2(mV),CH3(mV)','0,250,0,-125.5,0')
     Write-Output 'point csv ok'
 } finally { Stop-Export $run }
 
@@ -832,7 +853,7 @@ try {
     Save-Shot $run.Proc (Join-Path $shotRoot '恒值-第1卡.png')
     $flatDir = Join-Path $shapes 'flat'
     Save-Batch $flatDir $run.Proc
-    Assert-Exact (Join-Path $flatDir '第1张卡_第1轮.csv') @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV)','0,250','1,250','2,250','3,250')
+    Assert-Exact (Join-Path $flatDir '第1槽_第1轮.csv') @('第1槽,第1轮,总采集轮次,1','采样点序号,CH0(mV)','0,250','1,250','2,250','3,250')
     Write-Output 'flat csv ok'
 } finally { Stop-Export $run }
 
@@ -848,7 +869,7 @@ try {
     Save-Shot $run.Proc (Join-Path $shotRoot '零值-第1卡.png')
     $zeroDir = Join-Path $shapes 'zero'
     Save-Batch $zeroDir $run.Proc
-    Assert-Exact (Join-Path $zeroDir '第1张卡_第1轮.csv') @('第1张卡,第1轮,总采集轮次,1','采样点序号,CH0(mV)','0,0','1,0','2,0','3,0')
+    Assert-Exact (Join-Path $zeroDir '第1槽_第1轮.csv') @('第1槽,第1轮,总采集轮次,1','采样点序号,CH0(mV)','0,0','1,0','2,0','3,0')
     Write-Output 'zero csv ok'
 } finally { Stop-Export $run }
 
