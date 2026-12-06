@@ -43,8 +43,11 @@ public static class CsvOptimizationCheck {
             filenames.Add(Path.Combine(directory,"第"+card+"槽_第3轮.csv"));
         }
         object[] args={input,directory,"本轮",3};
-        var timer=Stopwatch.StartNew(); string status=(string)export.Invoke(null,args); timer.Stop();
-        long write=timer.ElapsedMilliseconds; Require(status=="本轮导出 5 个文件。",status);
+        var timer=Stopwatch.StartNew(); object outcome=export.Invoke(null,args); timer.Stop();
+        long write=timer.ElapsedMilliseconds;
+        int written=(int)outcome.GetType().GetField("WrittenCount").GetValue(outcome);
+        string status=(string)outcome.GetType().GetField("Status").GetValue(outcome);
+        Require(written==5 && status=="本轮导出 5 个文件。",status);
         timer.Restart(); IList result=(IList)import.Invoke(null,new object[]{filenames.ToArray()}); timer.Stop();
         long read=timer.ElapsedMilliseconds;
         Require(result.Count==5,"card count");
@@ -61,7 +64,8 @@ public static class CsvOptimizationCheck {
             string p=filenames[4-i];string json=File.ReadAllText(Path.ChangeExtension(p,".artcapture.json"));
             Require(json.Contains(Hash(p)),"sidecar digest");
         }
-        status=(string)export.Invoke(null,args); int last=-1;
+        outcome=export.Invoke(null,args);
+        status=(string)outcome.GetType().GetField("Status").GetValue(outcome); int last=-1;
         foreach(var p in filenames) {int index=status.IndexOf(Path.GetFileName(p),StringComparison.Ordinal);
             Require(index>last,"unstable failure order: "+status); last=index;}
         var bad=Path.Combine(directory,"bad.csv");

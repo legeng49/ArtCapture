@@ -584,39 +584,137 @@ namespace ArtCapture
             }
         }
 
-        async void ExportRecords(System.Collections.Generic.List<StoredRecord> records, string directory, string source, int totalAcquisitions)
+        void ExportRecords(System.Collections.Generic.List<StoredRecord> records, string directory, string source, int totalAcquisitions)
         {
-            if (string.IsNullOrEmpty(directory))
+            ExportRecordsCore(records, directory, source, totalAcquisitions, null);
+        }
+
+        // Auto-save keeps the CSV writer untouched and adds one light PNG per participating card.
+        void ExportAutoSaveRecords(System.Collections.Generic.List<StoredRecord> records, string directory, int totalAcquisitions,
+            bool pngEnabled, List<PlotView> views, int skipped, string mode, string axis, string snapshotError)
+        {
+            ExportRecordsCore(records, directory, "自动保存", totalAcquisitions,
+                new AutoSavePngBatch { Enabled = pngEnabled, Views = views ?? new List<PlotView>(), Skipped = skipped, Mode = mode, Axis = axis, Error = snapshotError });
+        }
+
+        sealed class AutoSavePngBatch
+        {
+            public bool Enabled;
+            public List<PlotView> Views;
+            public int Skipped;
+            public string Mode, Axis, Error;
+        }
+
+        struct ExportOutcome
+        {
+            public int WrittenCount;
+            public string Status;
+        }
+
+        // Measured around the PNG rendering loop only; CSV time is intentionally excluded.
+        internal static long LastAutoSavePngMilliseconds;
+        internal static bool LastAutoSavePngParallel;
+
+        async void ExportRecordsCore(System.Collections.Generic.List<StoredRecord> records, string directory, string source,
+            int totalAcquisitions, AutoSavePngBatch png)
+        {
+            if (string.IsNullOrEmpty(directory) || IsDisposed || Disposing)
             {
                 return;
             }
             if (source == "自动保存") writingAutomaticCsv = true;
             activeExports++;
-            UpdateActionButtons();
-            actionNote.Text = "正在导出 " + records.Count.ToString() + " 张卡。";
+            ExportOutcome outcome = default(ExportOutcome);
+            string error = null;
             try
             {
-                string status=await Task.Run(delegate {
+                if (!closingAfterCleanup)
+                {
+                    UpdateActionButtons();
+                    if (png != null)
+                        actionNote.Text = png.Enabled
+                            ? "正在自动保存 " + records.Count.ToString() + " 份 CSV、" + png.Views.Count.ToString() + " 张分卡浅色 PNG" +
+                                (png.Skipped > 0 ? "（跳过 " + png.Skipped.ToString() + " 张无开启通道的卡）" : "") + "…"
+                            : "正在自动保存 " + records.Count.ToString() + " 份 CSV…";
+                    else
+                        actionNote.Text = "正在导出 " + records.Count.ToString() + " 张卡。";
+                }
+                outcome = await Task.Run(delegate {
                     Directory.CreateDirectory(directory);
-                    if (source == "自动保存" && records.Exists(r => File.Exists(Path.Combine(directory, CsvExport.FileName(r)))))
+                    if (source == "自动保存" && HasAutoSaveConflict(directory, records, png))
                         directory = Directory.CreateDirectory(Path.Combine(directory, "本轮-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6))).FullName;
-                    return WriteRecords(records, directory, source, totalAcquisitions);
-                });
-                if (!status.StartsWith(source + "导出 0 个文件。", StringComparison.Ordinal))
-                    SetExportDirectory(directory, source != "自动保存" || !session.Simulated);
-                actionNote.Text = source == "自动保存" ? status + " 保存目录：" + directory : status;
+                    return png == null ? WriteRecords(records, directory, source, totalAcquisitions)
+                        : WriteAutoSaveRecords(records, directory, totalAcquisitions, png);
+                }).ConfigureAwait(false);
             }
-            catch (Exception ex) { actionNote.Text = source + "导出失败：" + ex.Message; }
-            finally
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            bool cleaned = false;
+            bool dispatched = DispatchToForm(delegate
+            {
+                try
+                {
+                    if (IsDisposed || Disposing || closingAfterCleanup) return;
+                    if (error != null)
+                    {
+                        string message = source + "导出失败：" + error;
+                        if (source == "自动保存" && message.IndexOf("右键", StringComparison.Ordinal) < 0)
+                            message += "（可右键“自动保存”更改目录）";
+                        actionNote.Text = message;
+                        return;
+                    }
+                    if (outcome.WrittenCount > 0)
+                        SetExportDirectory(directory, source != "自动保存" || !session.Simulated);
+                    actionNote.Text = source == "自动保存" ? outcome.Status + " 保存目录：" + directory : outcome.Status;
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    cleaned = true;
+                    if (source == "自动保存") writingAutomaticCsv = false;
+                    System.Threading.Interlocked.Decrement(ref activeExports);
+                    if (!IsDisposed && !Disposing)
+                    {
+                        if (!closingAfterCleanup) UpdateActionButtons();
+                        FinishDeferredClose();
+                    }
+                }
+            });
+            if (!dispatched && !cleaned)
             {
                 if (source == "自动保存") writingAutomaticCsv = false;
-                activeExports--;
-                UpdateActionButtons();
-                FinishDeferredClose();
+                System.Threading.Interlocked.Decrement(ref activeExports);
             }
         }
 
-        static string WriteRecords(List<StoredRecord> records, string directory, string source, int totalAcquisitions)
+        // Both planned CSV and PNG names are checked so an automatic run never overwrites
+        // historical data of either kind. The timing sidecar is checked too: a leftover
+        // 第x槽_第y轮.artcapture.json must send the whole round into a fresh subdirectory.
+        static bool HasAutoSaveConflict(string directory, List<StoredRecord> records, AutoSavePngBatch png)
+        {
+            foreach (StoredRecord record in records)
+            {
+                string csv = Path.Combine(directory, CsvExport.FileName(record));
+                if (File.Exists(csv)) return true;
+                if (File.Exists(Path.ChangeExtension(csv, ".artcapture.json"))) return true;
+            }
+            if (png != null && png.Views != null)
+                foreach (PlotView view in png.Views)
+                    if (view.Reference != null && File.Exists(Path.Combine(directory, AutoSavePngName(view.Reference)))) return true;
+            return false;
+        }
+
+        internal static string AutoSavePngName(StoredRecord record)
+        {
+            return Path.GetFileNameWithoutExtension(CsvExport.FileName(record)) + ".png";
+        }
+
+        static ExportOutcome WriteAutoSaveRecords(List<StoredRecord> records, string directory, int totalAcquisitions, AutoSavePngBatch png)
         {
             int written = 0;
             var errors = new string[records.Count];
@@ -625,7 +723,75 @@ namespace ArtCapture
                 if (CsvExport.TryWrite(records[i], directory, totalAcquisitions, out errors[i]))
                     System.Threading.Interlocked.Increment(ref written);
             });
-            return source + "导出 " + written.ToString() + " 个文件。" + string.Join(" ", Array.FindAll(errors, e => !string.IsNullOrEmpty(e)));
+            if (!png.Enabled)
+            {
+                LastAutoSavePngMilliseconds = 0;
+                LastAutoSavePngParallel = false;
+                string only = "自动保存导出 " + written.ToString() + " 份 CSV（仅 CSV）。";
+                string csvOnlyErrors = string.Join(" ", Array.FindAll(errors, e => !string.IsNullOrEmpty(e)));
+                if (csvOnlyErrors.Length > 0) only += " CSV：" + csvOnlyErrors;
+                if (written == 0) only += "（可右键“自动保存”更改目录）";
+                return new ExportOutcome { WrittenCount = written, Status = only };
+            }
+
+            int[] pngWritten = new int[1];
+            var pngErrors = new string[png.Views.Count];
+            var pngClock = System.Diagnostics.Stopwatch.StartNew();
+            Action<int> writeOne = index =>
+            {
+                PlotView view = png.Views[index];
+                if (view.Reference == null) return;
+                try
+                {
+                    WavePngExport.Write(Path.Combine(directory, AutoSavePngName(view.Reference)),
+                        new List<PlotView> { view }, true, false, png.Mode, png.Axis);
+                    System.Threading.Interlocked.Increment(ref pngWritten[0]);
+                }
+                catch (Exception ex)
+                {
+                    pngErrors[index] = "第" + view.Reference.CardIndex.ToString() + "槽：" + ex.Message;
+                }
+            };
+            if (png.Views.Count == 1)
+            {
+                writeOne(0);
+            }
+            else if (png.Views.Count > 1)
+            {
+                Parallel.For(0, png.Views.Count,
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) }, writeOne);
+            }
+            pngClock.Stop();
+            LastAutoSavePngMilliseconds = pngClock.ElapsedMilliseconds;
+            LastAutoSavePngParallel = png.Views.Count > 1;
+
+            int filesWritten = written + pngWritten[0];
+            string status = "自动保存导出 " + filesWritten.ToString() + " 个文件。CSV " + written.ToString() +
+                " 份、PNG " + pngWritten[0].ToString() + " 张" +
+                (png.Skipped > 0 ? "，跳过 " + png.Skipped.ToString() + " 张无开启通道的卡" : "") + "。";
+            string csvErrors = string.Join(" ", Array.FindAll(errors, e => !string.IsNullOrEmpty(e)));
+            if (csvErrors.Length > 0) status += " CSV：" + csvErrors;
+            if (!string.IsNullOrEmpty(png.Error)) status += " PNG 快照失败：" + png.Error;
+            var pngFailures = Array.FindAll(pngErrors, e => !string.IsNullOrEmpty(e));
+            if (pngFailures.Length > 0) status += " PNG 写出失败 " + pngFailures.Length.ToString() + " 张：" + string.Join(" ", pngFailures);
+            if (filesWritten == 0) status += "（可右键“自动保存”更改目录）";
+            return new ExportOutcome { WrittenCount = filesWritten, Status = status };
+        }
+
+        static ExportOutcome WriteRecords(List<StoredRecord> records, string directory, string source, int totalAcquisitions)
+        {
+            int written = 0;
+            var errors = new string[records.Count];
+            Parallel.For(0, records.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
+            {
+                if (CsvExport.TryWrite(records[i], directory, totalAcquisitions, out errors[i]))
+                    System.Threading.Interlocked.Increment(ref written);
+            });
+            return new ExportOutcome
+            {
+                WrittenCount = written,
+                Status = source + "导出 " + written.ToString() + " 个文件。" + string.Join(" ", Array.FindAll(errors, e => !string.IsNullOrEmpty(e)))
+            };
         }
 
         void RefreshPlots()

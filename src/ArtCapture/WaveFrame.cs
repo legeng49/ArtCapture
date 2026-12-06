@@ -408,6 +408,19 @@ namespace ArtCapture
             return true;
         }
 
+        // Read-only helpers for automatic PNG snapshots taken before the frame rebinds.
+        internal static bool SameChannelSet(StoredRecord left, StoredRecord right)
+        {
+            return SameChannels(left, right);
+        }
+
+        internal bool ShowsChannel(int channel)
+        {
+            if (record == null || record.Channels == null) return false;
+            int index = record.Channels.IndexOf(channel);
+            return index >= 0 && ChannelDrawn(index);
+        }
+
         int Px(int value) { return (value * DeviceDpi + 48) / 96; }
 
         int FocusButtonWidth()

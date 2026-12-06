@@ -12,11 +12,28 @@ namespace ArtCapture
     sealed partial class MainForm
     {
         ModernButton autoSaveCsv, openCsv, openLogs, copyDetails, exportDiagnostics;
+        ToolStripMenuItem autoSavePngMenuItem;
         string autoSaveDirectory;
         bool sessionExportDirectoryChosen;
         int lastAutoSavedAttempt;
         bool loadingCsv, writingAutomaticCsv;
+        bool restoringAutoSave;
         List<StoredRecord> offlineRecords;
+        List<AutoSavePngSummary> lastAutoSaveSummaries;
+
+        // The tracking list deliberately keeps only scalar values and small arrays. It must never
+        // retain PlotView, StoredRecord or sample buffers after the background export completes.
+        sealed class AutoSavePngSummary
+        {
+            public int CardIndex;
+            public int RoundNumber;
+            public int First;
+            public int Last;
+            public bool IsLightTheme;
+            public int[] Channels;
+            public int[] InvertedChannels;
+            public string[] Labels;
+        }
 
         void BuildWorkflowButtons(Panel bar)
         {
@@ -26,11 +43,27 @@ namespace ArtCapture
             var directoryMenu = new ContextMenuStrip();
             directoryMenu.Items.Add("更改自动保存目录…", null, delegate
             {
-                string chosen = PickDirectory(this, autoSaveDirectory ?? lastExportDirectory, "选择自动保存 CSV 的目录");
+                string chosen = PickDirectory(this, autoSaveDirectory ?? lastExportDirectory, "选择自动保存目录");
                 if (!SetAutoSaveDirectory(chosen)) return;
                 SaveAutoSavePreferences();
                 actionNote.Text = "自动保存目录：" + autoSaveDirectory;
             });
+            autoSavePngMenuItem = new ToolStripMenuItem("同时自动保存波形 PNG（浅色背景）")
+            {
+                Name = "autoSavePngMenuItem",
+                CheckOnClick = true,
+                Checked = true,
+                ToolTipText = "每轮按卡保存 第x槽_第y轮.png，强制浅色背景，仅含该卡当前开启的通道。"
+            };
+            autoSavePngMenuItem.CheckedChanged += delegate
+            {
+                if (restoringAutoSave) return;
+                SaveAutoSavePreferences();
+                UpdateAutoSaveTip();
+                if (!AutoSavePngEnabled) lastAutoSaveSummaries = null;
+                actionNote.Text = "自动保存模式：" + (AutoSavePngEnabled ? "CSV + 分卡浅色波形 PNG。" : "仅 CSV。");
+            };
+            directoryMenu.Items.Add(autoSavePngMenuItem);
             RestoreAutoSavePreferences();
             autoSaveCsv.ContextMenuStrip = directoryMenu;
             autoSaveCsv.Disposed += delegate { directoryMenu.Dispose(); };
@@ -93,7 +126,10 @@ namespace ArtCapture
             SaveAutoSavePreferences();
             UpdateAutoSaveTip();
             autoSaveCsv.Invalidate();
-            actionNote.Text = autoSaveCsv.Checked ? "自动保存目录：" + autoSaveDirectory : "已关闭自动保存。";
+            if (!autoSaveCsv.Checked) lastAutoSaveSummaries = null;
+            actionNote.Text = autoSaveCsv.Checked
+                ? "自动保存（" + (AutoSavePngEnabled ? "CSV + 分卡浅色 PNG" : "仅 CSV") + "）：" + autoSaveDirectory
+                : "已关闭自动保存。";
         }
 
         void RestoreAutoSavePreferences()
@@ -104,10 +140,19 @@ namespace ArtCapture
                 using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
                 {
                     if (key == null) return;
-                    string path = key.GetValue("AutoSaveDirectory") as string;
-                    if (!Directory.Exists(path)) return;
-                    autoSaveDirectory = path;
-                    autoSaveCsv.Checked = ReadOption(key, "AutoSaveEnabled", 0, 1) == 1;
+                    restoringAutoSave = true;
+                    try
+                    {
+                        // The PNG switch is independent of the directory, so restore it even when
+                        // the remembered directory has since been removed.
+                        if (autoSavePngMenuItem != null)
+                            autoSavePngMenuItem.Checked = ReadOption(key, "AutoSavePng", 1, 1) == 1;
+                        string path = key.GetValue("AutoSaveDirectory") as string;
+                        if (!Directory.Exists(path)) return;
+                        autoSaveDirectory = path;
+                        autoSaveCsv.Checked = ReadOption(key, "AutoSaveEnabled", 0, 1) == 1;
+                    }
+                    finally { restoringAutoSave = false; }
                 }
             }
             catch (System.Security.SecurityException) { }
@@ -120,12 +165,20 @@ namespace ArtCapture
             if (!RememberAcquisition) return;
             SavePreference("AutoSaveDirectory", autoSaveDirectory);
             SavePreference("AutoSaveEnabled", autoSaveCsv.Checked ? 1 : 0);
+            SavePreference("AutoSavePng", AutoSavePngEnabled ? 1 : 0);
+        }
+
+        bool AutoSavePngEnabled
+        {
+            get { return autoSavePngMenuItem == null || autoSavePngMenuItem.Checked; }
         }
 
         void UpdateAutoSaveTip()
         {
-            toolbarTips.SetToolTip(autoSaveCsv, autoSaveCsv.Checked ? "自动保存目录：" + autoSaveDirectory + "。右键可更改。" :
-                "每轮结束时自动保存已读完的卡。右键可选择目录。");
+            string mode = AutoSavePngEnabled ? "CSV + 分卡浅色波形 PNG" : "仅 CSV";
+            toolbarTips.SetToolTip(autoSaveCsv, autoSaveCsv.Checked
+                ? "自动保存目录：" + autoSaveDirectory + "。当前：" + mode + "。右键可更改。"
+                : "每轮结束时自动保存已读完的卡（" + mode + "）。右键可选择目录。");
         }
 
         bool SetAutoSaveDirectory(string directory)
@@ -140,7 +193,150 @@ namespace ArtCapture
         {
             if (!autoSaveCsv.Checked || rounds.CanEndWait || !rounds.CanSave || rounds.TotalAcquisitions <= lastAutoSavedAttempt) return;
             lastAutoSavedAttempt = rounds.TotalAcquisitions;
-            ExportRecords(rounds.LastPublished(), ResolveDatedDirectory(autoSaveDirectory, DateTime.Now), "自动保存", lastAutoSavedAttempt);
+            List<StoredRecord> records = rounds.LastPublished();
+            string directory = ResolveDatedDirectory(autoSaveDirectory, DateTime.Now);
+            if (!AutoSavePngEnabled)
+            {
+                lastAutoSaveSummaries = null;
+                ExportAutoSaveRecords(records, directory, lastAutoSavedAttempt, false, null, 0,
+                    AutoSaveModeCaption(records), AutoSaveAxisCaption(), null);
+                return;
+            }
+            // Build every snapshot on the UI thread before RefreshPlots replaces the frames:
+            // round 1 has no frame yet, and later rounds would otherwise capture the previous
+            // round's StoredRecord. The record passed in here is always this round's publish.
+            var views = new List<PlotView>();
+            int skipped = 0;
+            string snapshotError = null;
+            try
+            {
+                foreach (StoredRecord record in records)
+                {
+                    PlotView view = BuildAutoSaveView(record);
+                    if (view == null || view.Traces.Count == 0)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    views.Add(view);
+                }
+                ApplyAutoSaveAxis(views);
+            }
+            catch (Exception ex)
+            {
+                // A snapshot failure must never take down the acquisition event; CSV still lands.
+                views.Clear();
+                snapshotError = ex.Message;
+            }
+            var summaries = new List<AutoSavePngSummary>(views.Count);
+            foreach (PlotView view in views) summaries.Add(SummarizeAutoSaveView(view));
+            lastAutoSaveSummaries = summaries.Count == 0 ? null : summaries;
+            ExportAutoSaveRecords(records, directory, lastAutoSavedAttempt, true, views, skipped,
+                AutoSaveModeCaption(records), AutoSaveAxisCaption(), snapshotError);
+        }
+
+        static AutoSavePngSummary SummarizeAutoSaveView(PlotView view)
+        {
+            var channels = new List<int>(view.Traces.Count);
+            var inverted = new List<int>();
+            var labels = new List<string>(view.Traces.Count);
+            foreach (WaveTrace trace in view.Traces)
+            {
+                channels.Add(trace.Channel);
+                if (trace.Inverted) inverted.Add(trace.Channel);
+                labels.Add(trace.Label);
+            }
+            return new AutoSavePngSummary
+            {
+                CardIndex = view.Reference.CardIndex,
+                RoundNumber = view.Reference.RoundNumber,
+                First = view.First,
+                Last = view.Last,
+                IsLightTheme = object.ReferenceEquals(view.Theme, UiTheme.Light),
+                Channels = channels.ToArray(),
+                InvertedChannels = inverted.ToArray(),
+                Labels = labels.ToArray()
+            };
+        }
+
+        // A light-theme snapshot of one card: only its currently displayed channels, with the
+        // card's polarity. Frames are reused only when they already show this round's channel set;
+        // a first round or a changed channel set therefore starts from every acquired channel.
+        PlotView BuildAutoSaveView(StoredRecord record)
+        {
+            if (record == null || record.Samples == null || record.Channels == null) return null;
+            WaveFrame frame;
+            waveFrames.TryGetValue(record.DeviceId, out frame);
+            bool reuseFrame = frame != null && frame.ShownRecord != null && WaveFrame.SameChannelSet(frame.ShownRecord, record);
+            int mask = RecordInversions(record);
+            var view = new PlotView
+            {
+                Reference = record,
+                ReferenceIndex = null,
+                First = 0,
+                Last = Math.Max(0, record.TotalPoints - 1),
+                TimeAxis = timeAxis,
+                TriggerLines = triggerLines,
+                Theme = UiTheme.Light
+            };
+            for (int i = 0; i < record.Channels.Count && i < record.Samples.Length; i++)
+            {
+                int channel = record.Channels[i];
+                if (record.Samples[i] == null) continue;
+                if (reuseFrame && !frame.ShowsChannel(channel)) continue;
+                bool inverted = reuseFrame ? frame.IsInverted(channel) : (mask & (1 << channel)) != 0;
+                view.Traces.Add(new WaveTrace
+                {
+                    Record = record,
+                    Data = record.Samples[i],
+                    Channel = channel,
+                    ColorIndex = channel,
+                    Inverted = inverted,
+                    Label = WaveTrace.ChannelCaption(channel, inverted)
+                });
+            }
+            return view;
+        }
+
+        void ApplyAutoSaveAxis(List<PlotView> views)
+        {
+            double? low = null, high = null;
+            if (axisMode == 1)
+            {
+                foreach (PlotView view in views)
+                {
+                    double l, h;
+                    if (!view.Extents(out l, out h)) continue;
+                    low = low.HasValue ? Math.Min(low.Value, l) : l;
+                    high = high.HasValue ? Math.Max(high.Value, h) : h;
+                }
+            }
+            foreach (PlotView view in views)
+            {
+                if (view.Reference == null) continue;
+                if (axisMode == 2)
+                {
+                    double range = PlotView.Range(view.Reference);
+                    if (range <= 0) continue;
+                    view.FixedMin = -range;
+                    view.FixedMax = range;
+                }
+                else if (axisMode == 1 && low.HasValue && high.HasValue)
+                {
+                    view.FixedMin = low.Value;
+                    view.FixedMax = high.Value;
+                }
+            }
+        }
+
+        static string AutoSaveModeCaption(List<StoredRecord> records)
+        {
+            return string.Join(" / ", records.Select(record => record.ModeName).Distinct().ToArray());
+        }
+
+        string AutoSaveAxisCaption()
+        {
+            return "纵轴 " + Axes[axisMode] + " · " + (timeAxis ? "相对时间" : "采样点");
         }
 
         void QuickSave()
@@ -384,11 +580,16 @@ namespace ArtCapture
 
         void SwitchWaveRecords(List<StoredRecord> records)
         {
+            lastAutoSaveSummaries = null;
             editingSettingsFull = false;
             referenceA = null; expanded = null;
             lastReadFrame = null; lastReadRecord = null;
             overlay.ReleaseRecords();
-            foreach (var frame in waveFrames.Values) frame.Dispose();
+            foreach (var frame in waveFrames.Values)
+            {
+                if (plotHost != null) plotHost.Controls.Remove(frame);
+                frame.Dispose();
+            }
             waveFrames.Clear();
             offlineRecords = records;
             multiReadPanel.Visible = false; delta.Visible = false;

@@ -1,13 +1,13 @@
-﻿param([string]$Exe,[string]$Output,[switch]$TruthOnly,[switch]$NativeDpi,[switch]$HeadlessOnly,[string]$ReferenceArchive,[string]$ReferenceEntry="reference.csv")
+﻿param([string]$Exe,[string]$Output,[switch]$TruthOnly,[switch]$NativeDpi,[switch]$HeadlessOnly)
 $ErrorActionPreference='Stop'
 if(!$Exe){$Exe=Join-Path $PSScriptRoot '..\build\x64\Release\ArtCapture.exe'}
-$archive=$ReferenceArchive
+$archive='E:\Download\FRC实验数据\11.13.zip'
 function ReadRealSamples016 {
-    if([string]::IsNullOrWhiteSpace($archive)){return}
+    if(!(Test-Path -LiteralPath $archive)){return}
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead($archive)
     try{
-        $entry=$zip.GetEntry($ReferenceEntry);if(!$entry){throw '真实样本条目缺失'}
+        $entry=$zip.GetEntry('11.13/RigolDS4.csv');if(!$entry){throw '真实样本条目缺失'}
         $reader=[IO.StreamReader]::new($entry.Open());$samples=[Collections.Generic.List[double]]::new()
         try{while(!$reader.EndOfStream){
             $cells=$reader.ReadLine().Split(',');$t=0.0;$v=0.0

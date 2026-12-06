@@ -39,6 +39,9 @@ if ($Stage -eq 'regression') {
         'workflow-stage.ps1' = @()
         'round023-stage.ps1' = @()
         'round024-stage.ps1' = @()
+        'round025-stage.ps1' = @()
+        'round026-stage.ps1' = @()
+        'round027-stage.ps1' = @()
     }
     foreach ($check in $checks.GetEnumerator()) {
         $script = Join-Path $PSScriptRoot $check.Key
