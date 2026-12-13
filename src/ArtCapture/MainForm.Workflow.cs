@@ -285,6 +285,7 @@ namespace ArtCapture
                 if (record.Samples[i] == null) continue;
                 if (reuseFrame && !frame.ShowsChannel(channel)) continue;
                 bool inverted = reuseFrame ? frame.IsInverted(channel) : (mask & (1 << channel)) != 0;
+                double multiplier = reuseFrame ? frame.ChannelMultiplier(channel) : RecordMultiplier(record, channel);
                 view.Traces.Add(new WaveTrace
                 {
                     Record = record,
@@ -292,7 +293,8 @@ namespace ArtCapture
                     Channel = channel,
                     ColorIndex = channel,
                     Inverted = inverted,
-                    Label = WaveTrace.ChannelCaption(channel, inverted)
+                    Multiplier = multiplier,
+                    Label = WaveTrace.ChannelCaption(channel, inverted, multiplier)
                 });
             }
             return view;
@@ -420,7 +422,7 @@ namespace ArtCapture
             string appConfig = typeof(MainForm).Assembly.Location + ".config";
             string profileDirectory = PreferencesEnabled ? ProfileDirectory() : null;
             exportDiagnostics.Enabled = false;
-            activeExports++;
+            System.Threading.Interlocked.Increment(ref activeExports);
             UpdateActionButtons();
             actionNote.Text = "正在导出诊断包…";
             try
@@ -436,7 +438,7 @@ namespace ArtCapture
             }
             finally
             {
-                activeExports--;
+                System.Threading.Interlocked.Decrement(ref activeExports);
                 if (!IsDisposed && !Disposing)
                 {
                     exportDiagnostics.Enabled = true;
@@ -489,7 +491,7 @@ namespace ArtCapture
             CloseAnalysis();
             if (IsDisposed || Disposing || AcquisitionSettingsLocked || detectingCards || closingAfterCleanup) return;
             loadingCsv = true;
-            activeExports++;
+            System.Threading.Interlocked.Increment(ref activeExports);
             UpdateActionButtons();
             actionNote.Text = "正在读取离线 CSV…";
             List<StoredRecord> records = null;
@@ -497,6 +499,7 @@ namespace ArtCapture
             try { records = await Task.Run(() => CsvImport.Read(paths)).ConfigureAwait(false); }
             catch (Exception ex) { error = ex.Message; }
 
+            bool cleaned = false;
             bool dispatched = DispatchToForm(delegate
             {
                 try
@@ -513,8 +516,9 @@ namespace ArtCapture
                 }
                 finally
                 {
+                    cleaned = true;
                     loadingCsv = false;
-                    activeExports--;
+                    System.Threading.Interlocked.Decrement(ref activeExports);
                     if (!IsDisposed && !Disposing)
                     {
                         if (!closingAfterCleanup) UpdateActionButtons();
@@ -522,7 +526,7 @@ namespace ArtCapture
                     }
                 }
             });
-            if (!dispatched)
+            if (!dispatched && !cleaned)
             {
                 loadingCsv = false;
                 System.Threading.Interlocked.Decrement(ref activeExports);
@@ -538,6 +542,10 @@ namespace ArtCapture
                 if (InvokeRequired) Invoke(action);
                 else action();
                 return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
             }
             catch (InvalidOperationException)
             {

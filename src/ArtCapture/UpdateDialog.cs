@@ -102,8 +102,9 @@ namespace ArtCapture
                         SaveLastPresetNow();
                         string worker=Path.Combine(stage,"ArtCapture.exe");
                         File.Copy(app,worker);
+                        string escapedTarget = target.EndsWith("\\", StringComparison.Ordinal) ? target + "\\" : target;
                         using(var current=Process.GetCurrentProcess())
-                        using(var child=Process.Start(new ProcessStartInfo(worker,string.Format("--apply-update {0} {1} \"{2}\" {3}",current.Id,current.StartTime.ToUniversalTime().Ticks,target,found.Version)){UseShellExecute=false}))
+                        using(var child=Process.Start(new ProcessStartInfo(worker,string.Format("--apply-update {0} {1} \"{2}\" {3}",current.Id,current.StartTime.ToUniversalTime().Ticks,escapedTarget,found.Version)){UseShellExecute=false}))
                         {
                             string ready = Path.Combine(stage,"worker.ready");
                             var wait = Stopwatch.StartNew();

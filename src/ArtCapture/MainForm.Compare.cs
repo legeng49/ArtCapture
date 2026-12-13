@@ -212,6 +212,12 @@ namespace ArtCapture
         readonly System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewPolarity> offlineInversions =
             new System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewPolarity>();
 
+        // Signal multipliers are intentionally kept in memory only so every launch starts at 1x.
+        readonly Dictionary<string, double[]> deviceMultipliers = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+        sealed class PreviewMultipliers { internal readonly double[] Values = WaveFrame.CreateDefaultMultipliers(); }
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewMultipliers> offlineMultipliers =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<StoredRecord, PreviewMultipliers>();
+
         int DeviceInversions(string deviceId)
         {
             int mask;
@@ -225,6 +231,26 @@ namespace ArtCapture
             return offlineInversions.TryGetValue(record, out value) ? value.Mask : 0;
         }
 
+        double[] DeviceMultipliers(string deviceId)
+        {
+            double[] values;
+            return deviceId != null && deviceMultipliers.TryGetValue(deviceId, out values) ? values : null;
+        }
+
+        double[] RecordMultipliers(StoredRecord record)
+        {
+            PreviewMultipliers value;
+            if (record == null) return null;
+            if (offlineRecords == null) return DeviceMultipliers(record.DeviceId);
+            return offlineMultipliers.TryGetValue(record, out value) ? value.Values : null;
+        }
+
+        double RecordMultiplier(StoredRecord record, int channel)
+        {
+            double[] values = RecordMultipliers(record);
+            return values != null && channel >= 0 && channel < values.Length ? WaveTrace.SanitizeMultiplier(values[channel]) : 1.0;
+        }
+
         void SetRecordInversions(WaveFrame frame, int mask)
         {
             var record = frame.ShownRecord;
@@ -232,6 +258,35 @@ namespace ArtCapture
             if (offlineRecords == null) deviceInversions[record.DeviceId] = mask;
             else offlineInversions.GetValue(record, item => new PreviewPolarity()).Mask = mask;
             frame.SetInvertedChannels(mask);
+            overlay.InvalidateInversion();
+            UpdateComparison();
+            if (referenceA.HasValue && frame.IsReadoutSource)
+                SetDeltaText("卡" + record.CardIndex + " A→B  " + frame.Difference(referenceA.Value, frame.ReadoutIndex));
+            if (frame.IsReadoutSource) ShowMultiReadValues(frame, frame.ReadoutIndex);
+        }
+
+        void SetRecordMultipliers(WaveFrame frame, double[] multipliers)
+        {
+            var record = frame.ShownRecord;
+            if (record == null) return;
+            double[] target;
+            if (offlineRecords == null)
+            {
+                if (string.IsNullOrEmpty(record.DeviceId))
+                {
+                    frame.SetChannelMultipliers(multipliers);
+                    return;
+                }
+                if (!deviceMultipliers.TryGetValue(record.DeviceId, out target))
+                    deviceMultipliers[record.DeviceId] = target = WaveFrame.CreateDefaultMultipliers();
+            }
+            else
+            {
+                target = offlineMultipliers.GetValue(record, item => new PreviewMultipliers()).Values;
+            }
+            for (int i = 0; i < target.Length; i++)
+                target[i] = multipliers != null && i < multipliers.Length ? WaveTrace.SanitizeMultiplier(multipliers[i]) : 1.0;
+            frame.SetChannelMultipliers(target);
             overlay.InvalidateInversion();
             UpdateComparison();
             if (referenceA.HasValue && frame.IsReadoutSource)
@@ -250,6 +305,20 @@ namespace ArtCapture
                 if (!waveFrames.TryGetValue(record.DeviceId, out frame) || frame.ShownRecord != record) return;
                 int mask = inverted ? frame.InvertedMask | (1 << channel) : frame.InvertedMask & ~(1 << channel);
                 SetRecordInversions(frame, mask);
+            };
+            overlay.ResolveMultipliers = RecordMultipliers;
+            overlay.MultiplierRequested += delegate(StoredRecord record, int channel, double multiplier)
+            {
+                WaveFrame frame;
+                if (!waveFrames.TryGetValue(record.DeviceId, out frame) || frame.ShownRecord != record) return;
+                if (channel < 0)
+                {
+                    SetRecordMultipliers(frame, null);
+                    return;
+                }
+                double[] next = frame.CopyMultipliers();
+                if (channel < next.Length) next[channel] = WaveTrace.SanitizeMultiplier(multiplier);
+                SetRecordMultipliers(frame, next);
             };
             overlay.ReferenceChanged += delegate(int? index) { SetReference(index); };
             overlay.ChannelVisibilityRequested += delegate(StoredRecord record, int channel, bool visible)
@@ -359,6 +428,8 @@ namespace ArtCapture
         {
             frame.ResolveInversions = RecordInversions;
             frame.InversionsChanged += SetRecordInversions;
+            frame.ResolveMultipliers = RecordMultipliers;
+            frame.MultipliersChanged += SetRecordMultipliers;
             frame.AnalysisRequested += OpenAnalysis;
             frame.EnhancedOverlay = true;
             frame.ViewRangeChanged += delegate (WaveFrame source, int a, int b)
@@ -410,7 +481,7 @@ namespace ArtCapture
                 foreach (int ch in f.ShownRecord.Channels)
                 {
                     var t = new AnalysisTrace { Record = f.ShownRecord, Channel = ch, ViewFirst = f.First, ViewLast = f.Last };
-                    if (f.IsInverted(ch)) t.InvertForAnalysis();
+                    t.ApplyTransformForAnalysis(f.IsInverted(ch), f.ChannelMultiplier(ch));
                     tracks.Add(t);
                     if (f == source && ch == f.AnalysisChannel) initial = t;
                 }
@@ -726,7 +797,7 @@ namespace ArtCapture
 
         void ExportPng(WaveFrame single)
         {
-            if (IsDisposed || Disposing || closingAfterCleanup || activeExports > 0 || waveFrames.Count == 0)
+            if (IsDisposed || Disposing || closingAfterCleanup || System.Threading.Volatile.Read(ref activeExports) > 0 || waveFrames.Count == 0)
                 return;
             bool combined = single == null && overlayMode;
             var views = single != null ? new List<PlotView>
@@ -775,7 +846,7 @@ namespace ArtCapture
 
             string mode = string.Join(" / ", views.SelectMany(v => v.Traces).Select(z => z.Record.ModeName).Distinct().ToArray());
             string axis = "纵轴 " + Axes[axisMode] + " · " + (timeAxis ? "相对时间" : "采样点");
-            activeExports++;
+            System.Threading.Interlocked.Increment(ref activeExports);
             UpdateActionButtons();
             Task.Run(delegate
             {
@@ -789,6 +860,7 @@ namespace ArtCapture
                     error = ex.Message;
                 }
 
+                bool cleaned = false;
                 bool dispatched = DispatchToForm(delegate
                 {
                     try
@@ -804,7 +876,8 @@ namespace ArtCapture
                     }
                     finally
                     {
-                        activeExports--;
+                        cleaned = true;
+                        System.Threading.Interlocked.Decrement(ref activeExports);
                         if (!IsDisposed && !Disposing)
                         {
                             if (!closingAfterCleanup) UpdateActionButtons();
@@ -812,7 +885,7 @@ namespace ArtCapture
                         }
                     }
                 });
-                if (!dispatched) System.Threading.Interlocked.Decrement(ref activeExports);
+                if (!dispatched && !cleaned) System.Threading.Interlocked.Decrement(ref activeExports);
             });
         }
     }

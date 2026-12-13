@@ -249,7 +249,7 @@ namespace ArtCapture
             }
             double mv = SampleAt(cursorChannel, cursorSample);
             if (linkedCursor)
-                return (IsInverted(cursorChannel) ? ChannelCaption(cursorChannel) + "  " : "") + (ReferenceA.HasValue ? "ΔV " + FormatMv(mv - ReferenceVoltage) : FormatMv(mv)) + " mV";
+                return (IsInverted(cursorChannel) || WaveTrace.IsScaled(ChannelMultiplier(cursorChannel)) ? ChannelCaption(cursorChannel) + "  " : "") + (ReferenceA.HasValue ? "ΔV " + FormatMv(mv - ReferenceVoltage) : FormatMv(mv)) + " mV";
 
             string separator = compact ? " · " : "\n";
             string info = ChannelCaption(cursorChannel) + "  #" + cursorSample + "  " + FormatMv(mv) + " mV";
@@ -351,7 +351,7 @@ namespace ArtCapture
                     if (ChannelDrawn(i))
                     {
                         int ch = record.Channels[i];
-                        v.Traces.Add(new WaveTrace { Record = record, Data = record.Samples[i], Channel = ch, ColorIndex = ch, Inverted = IsInverted(ch), Label = ChannelCaption(ch) });
+                        v.Traces.Add(new WaveTrace { Record = record, Data = record.Samples[i], Channel = ch, ColorIndex = ch, Inverted = IsInverted(ch), Multiplier = ChannelMultiplier(ch), Label = ChannelCaption(ch) });
                     }
 
             return v;

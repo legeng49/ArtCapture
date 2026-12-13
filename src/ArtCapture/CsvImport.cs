@@ -105,11 +105,11 @@ namespace ArtCapture
                     double[][] block = null;
                     int used = 0;
                     string line;
+                    var cells = new string[header.Length];
                     while ((line = reader.ReadLine()) != null)
                     {
                         int index;
-                        var cells = line.Split(',');
-                        if (cells.Length != header.Length || !int.TryParse(cells[0], NumberStyles.None, CultureInfo.InvariantCulture, out index) ||
+                        if (!SplitCells(line, cells) || !int.TryParse(cells[0], NumberStyles.None, CultureInfo.InvariantCulture, out index) ||
                             index != record.TotalPoints) throw new InvalidDataException("采样点 " + record.TotalPoints + " 的序号或列数错误。");
                         if (record.TotalPoints >= 1000000) throw new InvalidDataException("每通道超过 1,000,000 个采样点。");
                         if (used == 0)
@@ -151,6 +151,22 @@ namespace ArtCapture
                 }
             }
             catch (InvalidDataException ex) { throw new InvalidDataException(Path.GetFileName(path) + "：" + ex.Message, ex); }
+        }
+
+        static bool SplitCells(string line, string[] cells)
+        {
+            int pos = 0;
+            int last = cells.Length - 1;
+            for (int i = 0; i < last; i++)
+            {
+                int comma = line.IndexOf(',', pos);
+                if (comma < 0) return false;
+                cells[i] = line.Substring(pos, comma - pos);
+                pos = comma + 1;
+            }
+            if (line.IndexOf(',', pos) >= 0) return false;
+            cells[last] = line.Substring(pos);
+            return true;
         }
     }
 }

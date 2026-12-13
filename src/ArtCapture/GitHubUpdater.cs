@@ -77,7 +77,12 @@ namespace ArtCapture
                 using (var response = (HttpWebResponse)request.GetResponse())
                 {
                     if ((int)response.StatusCode >= 300 && (int)response.StatusCode < 400)
-                    { uri = new Uri(uri, response.Headers["Location"]); continue; }
+                    {
+                        string location = response.Headers["Location"];
+                        if (string.IsNullOrWhiteSpace(location)) throw new InvalidDataException("更新重定向缺少目标地址。");
+                        uri = new Uri(uri, location);
+                        continue;
+                    }
                     if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > max) throw new InvalidDataException("更新响应异常。");
                     using (var input = response.GetResponseStream())
                     {

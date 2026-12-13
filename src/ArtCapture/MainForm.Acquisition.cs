@@ -30,7 +30,7 @@ namespace ArtCapture
 
         void FinishDeferredClose()
         {
-            if (!closingAfterCleanup || detectingCards || rounds.HardwareBusy || activeExports != 0) return;
+            if (!closingAfterCleanup || detectingCards || rounds.HardwareBusy || System.Threading.Volatile.Read(ref activeExports) != 0) return;
             closingAfterCleanup = false;
             BeginInvoke((Action)Close);
         }
@@ -38,7 +38,7 @@ namespace ArtCapture
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
-            if (e.Cancel || rounds == null || (!detectingCards && !rounds.HardwareBusy && activeExports == 0)) return;
+            if (e.Cancel || rounds == null || (!detectingCards && !rounds.HardwareBusy && System.Threading.Volatile.Read(ref activeExports) == 0)) return;
             e.Cancel = true;
             if (closingAfterCleanup) return;
             closingAfterCleanup = true;
@@ -113,7 +113,7 @@ namespace ArtCapture
             ExportRecords(published, directory, "本轮", totalAcquisitions);
         }
 
-        sealed class ExportDialog : Form
+        internal sealed class ExportDialog : Form
         {
             public ExportDialog(Form owner, string caption, int logicalHeight) : this(owner, caption, 640, logicalHeight) { }
 
@@ -544,7 +544,7 @@ namespace ArtCapture
                     feedback.ForeColor = UiTheme.Current.TextSecondary;
                     feedback.Text = (Directory.Exists(fullDir) ? "将保存为 " : "将创建并保存到 ") + target;
                     writing = true;
-                    activeExports++;
+                    System.Threading.Interlocked.Increment(ref activeExports);
                     ok.Enabled = cancel.Enabled = browse.Enabled = dirBox.Enabled = fileBox.Enabled = false;
                     try
                     {
@@ -566,7 +566,7 @@ namespace ArtCapture
                     finally
                     {
                         writing = false;
-                        activeExports--;
+                        System.Threading.Interlocked.Decrement(ref activeExports);
                         ok.Enabled = cancel.Enabled = browse.Enabled = dirBox.Enabled = fileBox.Enabled = true;
                         FinishDeferredClose();
                     }
@@ -623,7 +623,7 @@ namespace ArtCapture
                 return;
             }
             if (source == "自动保存") writingAutomaticCsv = true;
-            activeExports++;
+            System.Threading.Interlocked.Increment(ref activeExports);
             ExportOutcome outcome = default(ExportOutcome);
             string error = null;
             try
@@ -1004,7 +1004,7 @@ namespace ArtCapture
             if (syncCards != null) syncCards.Enabled = canEditCards;
             if (linkCardEdits != null) linkCardEdits.Enabled = canEditCards;
             endButton.Enabled = rounds.CanEndWait;
-            saveButton.Enabled = rounds.CanSave && activeExports == 0 && offlineRecords == null;
+            saveButton.Enabled = rounds.CanSave && System.Threading.Volatile.Read(ref activeExports) == 0 && offlineRecords == null;
         }
 
         IEnumerable<CardRow> RoundParticipants()

@@ -897,7 +897,7 @@ namespace ArtCapture
                     Send(delegate { RememberHardware(slots, card); });
                 }, delegate(int[] started)
                 {
-                    ui.BeginInvoke((Action)delegate
+                    Post(delegate
                     {
                         if (!IsActiveRound(slots)) return;
                         diagnosticLocation = diagnostic;
@@ -914,7 +914,7 @@ namespace ArtCapture
                     });
                 }, delegate(int index, string state)
                 {
-                    ui.BeginInvoke((Action)delegate
+                    Post(delegate
                     {
                         if (!IsActiveRound(slots)) return;
                         CardSlot slot = slots.Find(s => s.Index == index);
@@ -1036,13 +1036,38 @@ namespace ArtCapture
         {
             try
             {
-                if (ui.IsDisposed)
+                if (ui.IsDisposed || !ui.IsHandleCreated)
                 {
                     return;
                 }
                 if (ui.InvokeRequired)
                 {
                     ui.Invoke(action);
+                }
+                else
+                {
+                    action();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        void Post(Action action)
+        {
+            try
+            {
+                if (ui.IsDisposed || !ui.IsHandleCreated)
+                {
+                    return;
+                }
+                if (ui.InvokeRequired)
+                {
+                    ui.BeginInvoke(action);
                 }
                 else
                 {

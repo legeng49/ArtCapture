@@ -14,15 +14,27 @@ namespace ArtCapture
     {
         public StoredRecord Record;
         public int Channel, ViewFirst, ViewLast;
-        double[] invertedData;
-        public double[] Data { get { return invertedData ?? Record.Samples[Record.Channels.IndexOf(Channel)]; } }
-        internal string ChannelCaption { get { return WaveTrace.ChannelCaption(Channel, invertedData != null); } }
+        bool inverted;
+        double multiplier = 1.0;
+        double[] transformedData;
+        public double Multiplier { get { return multiplier; } }
+        public double[] Data { get { return transformedData ?? Record.Samples[Record.Channels.IndexOf(Channel)]; } }
+        internal string ChannelCaption { get { return WaveTrace.ChannelCaption(Channel, inverted, multiplier); } }
         internal void InvertForAnalysis()
         {
-            if (invertedData != null) return;
-            var raw = Data;
-            invertedData = new double[raw.Length];
-            for (int i = 0; i < raw.Length; i++) invertedData[i] = -raw[i];
+            ApplyTransformForAnalysis(true, multiplier);
+        }
+        internal void ApplyTransformForAnalysis(bool invert, double scale)
+        {
+            double nextMultiplier = WaveTrace.SanitizeMultiplier(scale);
+            if (inverted == invert && Math.Abs(multiplier - nextMultiplier) <= 1e-12) return;
+            inverted = invert;
+            multiplier = nextMultiplier;
+            if (!inverted && !WaveTrace.IsScaled(multiplier)) { transformedData = null; return; }
+            var raw = Record.Samples[Record.Channels.IndexOf(Channel)];
+            double factor = (inverted ? -1.0 : 1.0) * multiplier;
+            transformedData = new double[raw.Length];
+            for (int i = 0; i < raw.Length; i++) transformedData[i] = factor * raw[i];
         }
         public string Name { get { return "卡" + Record.CardIndex + "·" + ChannelCaption; } }
     }
@@ -115,20 +127,30 @@ namespace ArtCapture
                 j ^= bit;
                 if (i < j) { double tmp = re[i]; re[i] = re[j]; re[j] = tmp; tmp = im[i]; im[i] = im[j]; im[j] = tmp; }
             }
+            if (n < 2) return;
+            var twiddleRe = new double[n >> 1];
+            var twiddleIm = new double[n >> 1];
             for (int len = 2; len <= n; len <<= 1)
             {
                 token.ThrowIfCancellationRequested();
+                int half = len >> 1;
                 double theta = (inverse ? 2 : -2) * Math.PI / len, wr = Math.Cos(theta), wi = Math.Sin(theta);
+                double cr = 1, ci = 0;
+                for (int m = 0; m < half; m++)
+                {
+                    if ((m & 63) == 0) { double angle = theta * m; cr = Math.Cos(angle); ci = Math.Sin(angle); }
+                    twiddleRe[m] = cr; twiddleIm[m] = ci;
+                    double nr = cr * wr - ci * wi; ci = ci * wr + cr * wi; cr = nr;
+                }
                 for (int start = 0; start < n; start += len)
                 {
-                    double cr = 1, ci = 0;
-                    for (int j = start; j < start + len / 2; j++)
+                    for (int m = 0; m < half; m++)
                     {
-                        int k = j + len / 2;
-                        double ar = cr * re[k] - ci * im[k], ai = ci * re[k] + cr * im[k];
+                        int j = start + m, k = j + half;
+                        double tr = twiddleRe[m], ti = twiddleIm[m];
+                        double ar = tr * re[k] - ti * im[k], ai = ti * re[k] + tr * im[k];
                         re[k] = re[j] - ar; im[k] = im[j] - ai;
                         re[j] += ar; im[j] += ai;
-                        double nr = cr * wr - ci * wi; ci = ci * wr + cr * wi; cr = nr;
                     }
                 }
             }
@@ -396,7 +418,7 @@ namespace ArtCapture
             Parallel.For(0,traces.Length,opts,i=>{
                 var t=traces[i];int first=lo+t.Record.PreTriggerPoints;
                 results[i]=new AnalysisResult{Trace=t,First=first,Last=first+count-1,
-                    Stats=MeasurePulse(t.Data,first,count,t.Record.SampleRateHertz,token,t.Record.PreTriggerPoints,CardRanges.FullScaleMillivolts(t.Record.Range)),
+                    Stats=MeasurePulse(t.Data,first,count,t.Record.SampleRateHertz,token,t.Record.PreTriggerPoints,CardRanges.FullScaleMillivolts(t.Record.Range)*t.Multiplier),
                     Spectrum=Spectrum(t.Data,first,count,t.Record.SampleRateHertz,o,token)};
             });
             var main=results[Array.IndexOf(traces,primary)];
@@ -409,7 +431,12 @@ namespace ArtCapture
             }
             main.Lag=0;main.Correlation=main.Stats.AcRms>0?1:double.NaN;
             main.Phase=main.Spectrum.Main==null?double.NaN:0;main.Ratio=main.Spectrum.Main==null?double.NaN:1;
-            foreach(var result in results.Where(r=>r!=main)){token.ThrowIfCancellationRequested(); Compare(main,result,token);}
+            var peers=results.Where(r=>r!=main).ToArray();
+            if(peers.Length>0 && main.Stats.AcRms>1e-14){
+                var prep=PrepareCompare(main,token);
+                if(peers.Length==1){token.ThrowIfCancellationRequested();ComparePrepared(main,prep,peers[0],token);}
+                else Parallel.For(0,peers.Length,opts,i=>ComparePrepared(main,prep,peers[i],token));
+            }
             if(o.Filter!=AnalysisFilter.Off) Preview(main,o,token);
             if(o.EnableSpectrogram){
                 main.Spectrogram=ComputeSpectrogram(main.Filtered??primary.Data,main.First,main.Last,primary.Record.SampleRateHertz,o,token);
@@ -631,6 +658,9 @@ namespace ArtCapture
         static double ProjectDamped(double[] t,double[] y,double[] weights,double f,double decay,out double[] beta)
         {
             var m=new double[4,5];beta=new double[4];
+            double sumW=0,sumWy=0;
+            for(int i=0;i<t.Length;i++){double w=weights[i];sumW+=w;sumWy+=w*y[i];}
+            double yMean=sumW>0?sumWy/sumW:0;
             double yy=0,cc=0,cs=0,c=0,ct=0,cy=0,ss=0,s=0,st=0,sy=0,sum=0,time=0,value=0,tt=0,ty=0;
             double step=t[1]-t[0],atten=Math.Exp(-decay*step),angleStep=2*Math.PI*f*step;
             double stepCos=atten*Math.Cos(angleStep),stepSin=atten*Math.Sin(angleStep),cosine=1,sine=0;
@@ -642,11 +672,11 @@ namespace ArtCapture
                     double next=cosine*stepCos-sine*stepSin;
                     sine=sine*stepCos+cosine*stepSin;cosine=next;
                 }
-                double weight=weights[i];
-                double wc=weight*cosine,ws=weight*sine,wt=weight*t[i],wy=weight*y[i];
-                cc+=wc*cosine;cs+=wc*sine;c+=wc;ct+=wc*t[i];cy+=wc*y[i];
-                ss+=ws*sine;s+=ws;st+=ws*t[i];sy+=ws*y[i];
-                sum+=weight;time+=wt;value+=wy;tt+=wt*t[i];ty+=wt*y[i];yy+=wy*y[i];
+                double weight=weights[i],yc=y[i]-yMean;
+                double wc=weight*cosine,ws=weight*sine,wt=weight*t[i],wy=weight*yc;
+                cc+=wc*cosine;cs+=wc*sine;c+=wc;ct+=wc*t[i];cy+=wc*yc;
+                ss+=ws*sine;s+=ws;st+=ws*t[i];sy+=ws*yc;
+                sum+=weight;time+=wt;value+=wy;tt+=wt*t[i];ty+=wt*yc;yy+=wy*yc;
             }
             m[0,0]=cc;m[0,1]=cs;m[0,2]=c;m[0,3]=ct;m[0,4]=cy;
             m[1,1]=ss;m[1,2]=s;m[1,3]=st;m[1,4]=sy;
@@ -660,30 +690,65 @@ namespace ArtCapture
             }
             for(int j=3;j>=0;j--){double v=m[j,4];for(int k=j+1;k<4;k++)v-=m[j,k]*beta[k];beta[j]=v/m[j,j];}
             for(int j=0;j<4;j++)yy-=beta[j]*rhs[j];
-            return yy;
+            beta[2]+=yMean;
+            return yy<0?0:yy;
         }
 
-        static void Compare(AnalysisResult a,AnalysisResult b,CancellationToken token)
+        sealed class PreparedCompare
+        {
+            public int Count, N;
+            public double W, Ax, Ay;
+            public double[] Ar, Ai;
+        }
+
+        static PreparedCompare PrepareCompare(AnalysisResult a,CancellationToken token)
         {
             int count=a.Last-a.First+1,n=NextPower(2*count-1);
-            if(a.Stats.AcRms<=1e-14 || b.Stats.AcRms<=1e-14)return;
-            var ar=new double[n];var ai=new double[n];var br=new double[n];var bi=new double[n];
-            double ax=0,ay=0,bx=0,by=0;
+            var ar=new double[n];var ai=new double[n];
+            double ax=0,ay=0;
             double w=a.Spectrum.Main==null?0:2*Math.PI*a.Spectrum.Main.Hz/a.Trace.Record.SampleRateHertz;
+            double cw=w!=0?Math.Cos(w):1,sw=w!=0?-Math.Sin(w):0,c=1,s=0;
             for(int i=0;i<count;i++){
-                ar[i]=a.Trace.Data[a.First+i]-a.Stats.Mean;br[i]=b.Trace.Data[b.First+i]-b.Stats.Mean;
-                if(w!=0){double c=Math.Cos(w*i),s=-Math.Sin(w*i);ax+=ar[i]*c;ay+=ar[i]*s;bx+=br[i]*c;by+=br[i]*s;}
+                double v=a.Trace.Data[a.First+i]-a.Stats.Mean;
+                ar[i]=v;
+                if(w!=0){
+                    if((i&127)==0){double angle=w*i;c=Math.Cos(angle);s=-Math.Sin(angle);}
+                    else{double nc=c*cw-s*sw;s=s*cw+c*sw;c=nc;}
+                    ax+=v*c;ay+=v*s;
+                }
             }
+            Fft(ar,ai,false,token);
+            return new PreparedCompare{Count=count,N=n,W=w,Ax=ax,Ay=ay,Ar=ar,Ai=ai};
+        }
+
+        static void ComparePrepared(AnalysisResult a,PreparedCompare prep,AnalysisResult b,CancellationToken token)
+        {
+            if(b.Stats.AcRms<=1e-14)return;
+            int count=prep.Count,n=prep.N;
+            var br=new double[n];var bi=new double[n];
+            double bx=0,by=0,w=prep.W;
+            double cw=w!=0?Math.Cos(w):1,sw=w!=0?-Math.Sin(w):0,c=1,s=0;
+            for(int i=0;i<count;i++){
+                double v=b.Trace.Data[b.First+i]-b.Stats.Mean;
+                br[i]=v;
+                if(w!=0){
+                    if((i&127)==0){double angle=w*i;c=Math.Cos(angle);s=-Math.Sin(angle);}
+                    else{double nc=c*cw-s*sw;s=s*cw+c*sw;c=nc;}
+                    bx+=v*c;by+=v*s;
+                }
+            }
+            double ax=prep.Ax,ay=prep.Ay;
             if(ax*ax+ay*ay>0 && bx*bx+by*by>0){
                 b.Ratio=Math.Sqrt((bx*bx+by*by)/(ax*ax+ay*ay));b.Phase=Math.Atan2(by*ax-bx*ay,bx*ax+by*ay)*180/Math.PI;
             }
-            Fft(ar,ai,false,token);Fft(br,bi,false,token);
-            for(int i=0;i<n;i++){double real=ar[i]*br[i]+ai[i]*bi[i];ai[i]=ar[i]*bi[i]-ai[i]*br[i];ar[i]=real;}
-            Fft(ar,ai,true,token);
+            Fft(br,bi,false,token);
+            var ar=prep.Ar;var ai=prep.Ai;
+            for(int i=0;i<n;i++){double real=ar[i]*br[i]+ai[i]*bi[i];double imag=ar[i]*bi[i]-ai[i]*br[i];br[i]=real;bi[i]=imag;}
+            Fft(br,bi,true,token);
             int best=0;
-            for(int k=1-count;k<count;k++)if(Math.Abs(ar[(k+n)%n])>Math.Abs(ar[(best+n)%n]))best=k;
+            for(int k=1-count;k<count;k++)if(Math.Abs(br[(k+n)%n])>Math.Abs(br[(best+n)%n]))best=k;
             int bin=(best+n)%n;
-            double left=ar[(bin+n-1)%n],mid=ar[bin],right=ar[(bin+1)%n],den=left-2*mid+right;
+            double left=br[(bin+n-1)%n],mid=br[bin],right=br[(bin+1)%n],den=left-2*mid+right;
             b.Lag=best+(den==0?0:Math.Max(-.5,Math.Min(.5,.5*(left-right)/den)));
             b.Correlation=Math.Max(-1,Math.Min(1,mid/(count*a.Stats.AcRms*b.Stats.AcRms)));
         }
@@ -727,9 +792,11 @@ namespace ArtCapture
                 work[pad+x.Length-1+j]=2*x[x.Length-1]-x[x.Length-1-j];
             }
             double w=2*Math.PI*hz/fs,c=Math.Cos(w);
+            double half=w*0.5,sinHalf=Math.Sin(half),cosHalf=Math.Cos(half);
+            double oneMinusC=2*sinHalf*sinHalf,onePlusC=2*cosHalf*cosHalf;
             for(int pass=0;pass<2;pass++)foreach(double quality in qs){
                 double alpha=Math.Sin(w)/(2*quality),a0=1+alpha;
-                double b0=(mode==2?1:mode==0?(1-c)/2:(1+c)/2)/a0,b1=(mode==2?-2*c:mode==0?1-c:-1-c)/a0;
+                double b0=(mode==2?1:mode==0?oneMinusC*0.5:onePlusC*0.5)/a0,b1=(mode==2?-2*c:mode==0?oneMinusC:-onePlusC)/a0;
                 double a1=-2*c/a0,a2=(1-alpha)/a0;
                 double initial=work[pass==0?0:work.Length-1],y0=mode==1?0:initial;
                 double z1=y0-b0*initial,z2=b0*initial-a2*y0;

@@ -224,14 +224,61 @@ namespace ArtCapture
         internal Func<StoredRecord, int> ResolveInversions;
         internal event Action<WaveFrame, int> InversionsChanged;
 
+        internal static readonly double[] MultiplierPresets = { 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 1000.0 };
+        readonly double[] channelMultipliers = CreateDefaultMultipliers();
+        internal Func<StoredRecord, double[]> ResolveMultipliers;
+        internal event Action<WaveFrame, double[]> MultipliersChanged;
+
+        internal static double[] CreateDefaultMultipliers() { return new[] { 1d, 1d, 1d, 1d, 1d, 1d, 1d, 1d }; }
+        internal double[] CopyMultipliers() { return (double[])channelMultipliers.Clone(); }
+        public double ChannelMultiplier(int channel) { return channel >= 0 && channel < channelMultipliers.Length ? channelMultipliers[channel] : 1.0; }
+        internal bool HasCustomMultiplier
+        {
+            get
+            {
+                for (int i = 0; i < channelMultipliers.Length; i++)
+                    if (WaveTrace.IsScaled(channelMultipliers[i])) return true;
+                return false;
+            }
+        }
+
         internal bool IsInverted(int channel) { return (InvertedMask & (1 << channel)) != 0; }
-        internal string ChannelCaption(int channel) { return WaveTrace.ChannelCaption(channel, IsInverted(channel)); }
+        internal string ChannelCaption(int channel) { return WaveTrace.ChannelCaption(channel, IsInverted(channel), ChannelMultiplier(channel)); }
 
         internal void SetInvertedChannels(int mask)
         {
             mask &= 255;
             if (InvertedMask == mask) return;
             InvertedMask = mask;
+            RefreshDisplayTransform();
+        }
+
+        internal void SetChannelMultiplier(int channel, double multiplier)
+        {
+            if (channel < 0 || channel >= channelMultipliers.Length) return;
+            double next = WaveTrace.SanitizeMultiplier(multiplier);
+            if (Math.Abs(channelMultipliers[channel] - next) <= 1e-12) return;
+            channelMultipliers[channel] = next;
+            RefreshDisplayTransform();
+        }
+
+        internal void SetChannelMultipliers(double[] values)
+        {
+            bool changed = false;
+            for (int i = 0; i < channelMultipliers.Length; i++)
+            {
+                double next = values != null && i < values.Length ? WaveTrace.SanitizeMultiplier(values[i]) : 1.0;
+                if (Math.Abs(channelMultipliers[i] - next) > 1e-12)
+                {
+                    channelMultipliers[i] = next;
+                    changed = true;
+                }
+            }
+            if (changed) RefreshDisplayTransform();
+        }
+
+        void RefreshDisplayTransform()
+        {
             if (record == null) return;
             RefreshInversionLegend();
             FitTools();
@@ -248,6 +295,18 @@ namespace ArtCapture
             if (InversionsChanged != null) InversionsChanged(this, InvertedMask);
         }
 
+        void ChangeMultiplier(int channel, double multiplier)
+        {
+            SetChannelMultiplier(channel, multiplier);
+            if (MultipliersChanged != null) MultipliersChanged(this, CopyMultipliers());
+        }
+
+        void ResetMultipliers()
+        {
+            SetChannelMultipliers(null);
+            if (MultipliersChanged != null) MultipliersChanged(this, CopyMultipliers());
+        }
+
         void RefreshInversionLegend()
         {
             foreach (int ch in record.Channels)
@@ -256,7 +315,69 @@ namespace ArtCapture
                 if (box == null) continue;
                 box.Text = ChannelCaption(ch);
                 box.Width = box.PreferredSize.Width;
-                statsTip.SetToolTip(box, IsInverted(ch) ? "CH" + ch + " 已反转显示（×-1），右键可取消" : "");
+                bool inv = IsInverted(ch), scaled = WaveTrace.IsScaled(ChannelMultiplier(ch));
+                string tip = "";
+                if (inv && scaled) tip = "CH" + ch + " 已反转并缩放显示（×-" + WaveTrace.SanitizeMultiplier(ChannelMultiplier(ch)).ToString("0.######", CultureInfo.InvariantCulture) + "），右键可调整";
+                else if (inv) tip = "CH" + ch + " 已反转显示（×-1），右键可取消";
+                else if (scaled) tip = "CH" + ch + " 信号倍率 " + WaveTrace.FormatMultiplier(ChannelMultiplier(ch)) + "（仅影响显示与分析，重启恢复 ×1），右键可调整";
+                statsTip.SetToolTip(box, tip);
+            }
+        }
+
+        internal static bool PromptCustomMultiplier(Form owner, string channelLabel, double current, out double value)
+        {
+            value = current;
+            if (owner == null) return false;
+            using (var dialog = new MainForm.ExportDialog(owner, "自定义信号倍率", 360, 162))
+            {
+                int w = dialog.ClientSize.Width;
+                var prompt = new Label
+                {
+                    Text = channelLabel + " 信号倍率（正数，重启程序默认恢复 ×1）：",
+                    AutoSize = false
+                };
+                prompt.SetBounds(dialog.Px(14), dialog.Px(14), w - dialog.Px(28), dialog.Px(24));
+                var input = new TextBox
+                {
+                    Name = "customMultiplierInput",
+                    Text = WaveTrace.SanitizeMultiplier(current).ToString("0.######", CultureInfo.InvariantCulture)
+                };
+                input.SetBounds(dialog.Px(14), dialog.Px(44), w - dialog.Px(28), dialog.Px(26));
+                var feedback = new Label
+                {
+                    AutoSize = false,
+                    Text = "支持小数或大倍率（如 0.1、2.5、10、1000），原始 CSV 保持硬件 mV。"
+                };
+                feedback.SetBounds(dialog.Px(14), dialog.Px(76), w - dialog.Px(28), dialog.Px(24));
+                var ok = new ModernButton { Text = "应用", Name = "customMultiplierOk" };
+                var cancel = new ModernButton { Text = "取消", DialogResult = DialogResult.Cancel };
+                ok.SetBounds(w - dialog.Px(174), dialog.Px(112), dialog.Px(76), dialog.Px(30));
+                cancel.SetBounds(w - dialog.Px(90), dialog.Px(112), dialog.Px(76), dialog.Px(30));
+                double parsed = current;
+                ok.Click += delegate
+                {
+                    string raw = (input.Text ?? "").Trim().TrimStart('x', 'X', '×');
+                    double candidate;
+                    if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out candidate) ||
+                        double.IsNaN(candidate) || double.IsInfinity(candidate) || candidate <= 0 || candidate > 1e6)
+                    {
+                        feedback.ForeColor = UiTheme.Current.Danger;
+                        feedback.Text = "请输入大于 0 且不超过 1000000 的有效数字。";
+                        input.SelectAll();
+                        input.Focus();
+                        return;
+                    }
+                    parsed = candidate;
+                    dialog.DialogResult = DialogResult.OK;
+                };
+                dialog.Controls.AddRange(new Control[] { prompt, input, feedback, ok, cancel });
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
+                UiTheme.Apply(dialog);
+                feedback.ForeColor = UiTheme.Current.TextSecondary;
+                if (dialog.ShowDialog(owner) != DialogResult.OK) return false;
+                value = parsed;
+                return true;
             }
         }
 
@@ -279,15 +400,63 @@ namespace ArtCapture
             channelMenu.Items.Add(invert);
             var clear = channelMenu.Items.Add("重置本卡通道反转", null, delegate { ChangeInversions(0); });
             clear.Name = "clearCardInvert";
+            int menuChannel = -1;
+            var scaleMenu = new ToolStripMenuItem("信号倍率") { Name = "scaleChannelMenu" };
+            var presetItems = new List<KeyValuePair<double, ToolStripMenuItem>>();
+            foreach (double factor in MultiplierPresets)
+            {
+                double preset = factor;
+                var item = new ToolStripMenuItem(WaveTrace.FormatMultiplier(preset) + (preset == 1.0 ? "（默认）" : ""))
+                {
+                    Name = "scalePreset_" + preset.ToString("0.###", CultureInfo.InvariantCulture)
+                };
+                item.Click += delegate
+                {
+                    int ch = menuChannel >= 0 ? menuChannel : Array.IndexOf(boxes, channelMenu.SourceControl as CheckBox);
+                    if (ch >= 0) ChangeMultiplier(ch, preset);
+                };
+                scaleMenu.DropDownItems.Add(item);
+                presetItems.Add(new KeyValuePair<double, ToolStripMenuItem>(preset, item));
+            }
+            scaleMenu.DropDownItems.Add(new ToolStripSeparator());
+            var customScale = new ToolStripMenuItem("自定义倍率…") { Name = "scaleCustom" };
+            customScale.Click += delegate
+            {
+                int ch = menuChannel >= 0 ? menuChannel : Array.IndexOf(boxes, channelMenu.SourceControl as CheckBox);
+                if (ch < 0) return;
+                double next;
+                if (PromptCustomMultiplier(FindForm(), "CH" + ch, ChannelMultiplier(ch), out next))
+                    ChangeMultiplier(ch, next);
+            };
+            scaleMenu.DropDownItems.Add(customScale);
+            channelMenu.Items.Add(scaleMenu);
+            var clearScale = channelMenu.Items.Add("重置本卡通道倍率（×1）", null, delegate { ResetMultipliers(); });
+            clearScale.Name = "clearCardScale";
             channelMenu.Opening += delegate
             {
                 var box = channelMenu.SourceControl as CheckBox;
                 if (box == null) return;
                 int ch = Array.IndexOf(boxes, box);
+                menuChannel = ch;
                 invert.Visible = ch >= 0;
                 invert.Text = "反转 CH" + ch + " 曲线（×-1）";
                 invert.Checked = ch >= 0 && IsInverted(ch);
                 clear.Enabled = InvertedMask != 0;
+                scaleMenu.Visible = ch >= 0;
+                if (ch >= 0)
+                {
+                    double current = ChannelMultiplier(ch);
+                    scaleMenu.Text = "CH" + ch + " 信号倍率（当前 " + WaveTrace.FormatMultiplier(current) + "）";
+                    bool matched = false;
+                    foreach (var pair in presetItems)
+                    {
+                        bool eq = Math.Abs(current - pair.Key) <= 1e-12;
+                        pair.Value.Checked = eq;
+                        if (eq) matched = true;
+                    }
+                    customScale.Checked = !matched;
+                }
+                clearScale.Enabled = HasCustomMultiplier;
                 only.Text = "全部卡仅显示 " + box.Text;
                 sync.Text = "同步 " + box.Text + " 显隐到全部卡";
             };
@@ -347,6 +516,16 @@ namespace ArtCapture
             record = value;
             if (value != null && ResolveInversions != null) InvertedMask = ResolveInversions(value);
             else if (!sameCard && boundRound >= 0) InvertedMask = 0;
+            if (value != null && ResolveMultipliers != null)
+            {
+                double[] resolved = ResolveMultipliers(value);
+                for (int i = 0; i < channelMultipliers.Length; i++)
+                    channelMultipliers[i] = resolved != null && i < resolved.Length ? WaveTrace.SanitizeMultiplier(resolved[i]) : 1.0;
+            }
+            else if (!sameCard && boundRound >= 0)
+            {
+                for (int i = 0; i < channelMultipliers.Length; i++) channelMultipliers[i] = 1.0;
+            }
             cursorArmed = false;
             cursorLive = false;
             spanLabel.Visible = true;
@@ -1066,7 +1245,8 @@ namespace ArtCapture
                 {
                     return 0;
                 }
-                return IsInverted(channel) ? -record.Samples[i][index] : record.Samples[i][index];
+                double scale = (IsInverted(channel) ? -1.0 : 1.0) * ChannelMultiplier(channel);
+                return scale * record.Samples[i][index];
             }
             return 0;
         }
@@ -1122,7 +1302,7 @@ namespace ArtCapture
                 SampleExtrema.For(samples).Find(start, end, out lowIndex, out highIndex);
                 double low = samples[lowIndex], high = samples[highIndex];
                 int channel = record.Channels[c];
-                WaveTrace.ApplyPolarity(IsInverted(channel), ref low, ref high);
+                WaveTrace.ApplyTransform(IsInverted(channel), ChannelMultiplier(channel), ref low, ref high);
                 string text = "Min " + FormatMv(low) + "   Max " + FormatMv(high) + "   Vpp " + FormatMv(high - low) + " mV";
                 channelStats[channel] = text;
                 channelVpp[channel] = high-low;

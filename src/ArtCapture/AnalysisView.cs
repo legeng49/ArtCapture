@@ -617,7 +617,7 @@ namespace ArtCapture
                     if(owner.IsCancellationRequested)return;
                     Results=data??new AnalysisResult[0];
                     Publish();
-                    status.Text=error??(list.Length+" 路  ·  #"+Main.First+" – #"+Main.Last+"  ·  Δf "+Hz(Main.Spectrum.Df)+"  ·  "+watch.ElapsedMilliseconds+" ms");
+                    status.Text=error??(Main==null?"":list.Length+" 路  ·  #"+Main.First+" – #"+Main.Last+"  ·  Δf "+Hz(Main.Spectrum.Df)+"  ·  "+watch.ElapsedMilliseconds+" ms");
                     export.Enabled=data!=null;
                 }finally{if(owner==running){running=null;UpdateBandEstimate();}}
             };
@@ -694,11 +694,12 @@ namespace ArtCapture
         }
         static string UnreliableFit(DampedFitResult f){return "拟合不可用（R² "+F(f.RSquared)+" < 0.90 · RMSE "+F(f.RmseMv)+" mV）";}
         void Copy(){if(Main!=null)Clipboard.SetText(Summary("\t"));}
-        string Summary(string separator){
+        string Summary(string separator){return Summary(Results,separator);}
+        static string Summary(AnalysisResult[] results,string separator){
             var sb=new StringBuilder("通道,主频_Hz,主噪声_Hz,SNR_dB,SINAD_dB,THD_pct,Vpp_mV,RMS_mV,延迟_点,延迟_s,相关系数,相位_deg,幅比".Replace(",",separator));
-            bool fits=Results.Any(r=>r.Fit!=null);
+            bool fits=results.Any(r=>r.Fit!=null);
             if(fits)sb.Append(separator+"拟合fd_Hz,拟合f0_Hz,衰减时间_s,阻尼比,拟合R2,首负峰_mV,首正峰_mV".Replace(",",separator));
-            foreach(var r in Results){var s=r.Spectrum;sb.AppendLine();sb.Append(r.Trace.Name);foreach(double v in new[]{s.Main==null?double.NaN:s.Main.Hz,s.Noise==null?double.NaN:s.Noise.Hz,s.Snr,s.Sinad,s.Thd,r.Stats.Vpp,r.Stats.Rms,r.Lag,r.Lag/r.Trace.Record.SampleRateHertz,r.Correlation,r.Phase,r.Ratio})sb.Append(separator+Csv(v));
+            foreach(var r in results){var s=r.Spectrum;sb.AppendLine();sb.Append(r.Trace.Name);foreach(double v in new[]{s.Main==null?double.NaN:s.Main.Hz,s.Noise==null?double.NaN:s.Noise.Hz,s.Snr,s.Sinad,s.Thd,r.Stats.Vpp,r.Stats.Rms,r.Lag,r.Lag/r.Trace.Record.SampleRateHertz,r.Correlation,r.Phase,r.Ratio})sb.Append(separator+Csv(v));
                 if(fits){
                     var f=r.Fit;
                     if(f==null)for(int i=0;i<7;i++)sb.Append(separator);
@@ -710,52 +711,111 @@ namespace ArtCapture
             return sb.ToString();
         }
         static string Csv(double v){return double.IsNaN(v)||double.IsInfinity(v)?"":v.ToString("G17",CultureInfo.InvariantCulture);}
+        bool exporting;
         void ExportMenu(){Menu(export,FillExportMenu);}
         void FillExportMenu(ContextMenuStrip m){m.Items.Add("复制多通道摘要",null,delegate{Copy();});
-            foreach(string kind in new[]{"叠加频谱","多通道汇总","分析图","滤波波形","拟合曲线","时频数据"}){var item=m.Items.Add(kind,null,delegate{using(var dlg=new SaveFileDialog{
+            foreach(string kind in new[]{"叠加频谱","多通道汇总","分析图","滤波波形","拟合曲线","时频数据"}){var item=m.Items.Add(kind,null,async delegate{
+                if(exporting)return;
+                using(var dlg=new SaveFileDialog{
                 FileName=Primary.Name+(kind=="滤波波形"?"_filtered":kind=="拟合曲线"?"_fit":kind=="时频数据"?"_stft":kind),Filter=kind=="分析图"?"PNG|*.png":"CSV|*.csv"}){
-                if(dlg.ShowDialog(this)!=DialogResult.OK)return;try{WriteExport(kind,dlg.FileName);}catch(Exception ex){MessageBox.Show(this,ex.Message,"分析导出");}}});
-                item.Enabled=Main!=null && (kind!="滤波波形" || Main.Filtered!=null) && (kind!="拟合曲线" || Main.Fit!=null) && (kind!="时频数据" || Main.Spectrogram!=null);}
+                if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+                var mainSnap=Main;var resultsSnap=Results;
+                if(mainSnap==null){MessageBox.Show(this,"尚无可导出的结果。","分析导出");return;}
+                string target=dlg.FileName;
+                Bitmap captured=kind=="分析图"?CaptureAnalysisImage():null;
+                bool specMode=SpectrumPlot.SpectrogramMode,includePreNoise=preNoiseCompare.Checked;
+                exporting=true;status.Text="正在导出"+kind+"…";Arrange();
+                try{await Task.Run(()=>WriteExportCore(kind,target,captured,specMode,includePreNoise,mainSnap,resultsSnap));
+                    if(!IsDisposed){status.Text="已导出"+kind+"："+target;Arrange();}}
+                catch(Exception ex){if(!IsDisposed)MessageBox.Show(this,ex.Message,"分析导出");}
+                finally{if(captured!=null)captured.Dispose();exporting=false;}}});
+                item.Enabled=!exporting && Main!=null && (kind!="滤波波形" || Main.Filtered!=null) && (kind!="拟合曲线" || Main.Fit!=null) && (kind!="时频数据" || Main.Spectrogram!=null);}
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("导出分析包…",null,delegate{ExportBundleDialog();}).Enabled=Main!=null;
+            m.Items.Add("导出分析包…",null,delegate{ExportBundleDialog();}).Enabled=!exporting && Main!=null;
         }
-        void ExportBundleDialog(){
+        async void ExportBundleDialog(){
+            if(exporting)return;
             using(var dlg=new FolderBrowserDialog{Description="选择保存分析包的父目录（将自动新建时间戳子目录）"}){
                 if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+                var mainSnap=Main;var resultsSnap=Results;
+                if(mainSnap==null){MessageBox.Show(this,"尚无可导出的结果。","分析导出");return;}
+                if(running!=null){MessageBox.Show(this,"分析正在计算，请在完成后导出。","分析导出");return;}
+                string parentDir=dlg.SelectedPath;
+                var now=DateTime.Now;
+                string safeName=SafePrimaryName();
+                bool specMode=SpectrumPlot.SpectrogramMode,includePreNoise=preNoiseCompare.Checked;
+                var files=BuildBundleFileList(safeName,specMode,mainSnap);
+                var report=new StringWriter();
+                WriteBundleReport(report,now,files);
+                string reportText=report.ToString();
+                Bitmap captured=CaptureAnalysisImage();
+                exporting=true;status.Text="正在导出分析包…";Arrange();
                 try{
-                    string path=WriteAnalysisBundle(dlg.SelectedPath);
-                    status.Text="已导出分析包（"+Directory.GetFiles(path).Length+" 个文件）："+path;
-                    Arrange();
-                }catch(Exception ex){MessageBox.Show(this,ex.Message,"分析导出");}
+                    string path=await Task.Run(()=>WriteAnalysisBundleCore(parentDir,now,safeName,captured,specMode,includePreNoise,reportText,mainSnap,resultsSnap));
+                    if(!IsDisposed){
+                        status.Text="已导出分析包（"+Directory.GetFiles(path).Length+" 个文件）："+path;
+                        Arrange();
+                    }
+                }catch(Exception ex){if(!IsDisposed)MessageBox.Show(this,ex.Message,"分析导出");}
+                finally{if(captured!=null)captured.Dispose();exporting=false;}
             }
+        }
+
+        string SafePrimaryName(){
+            var invalid=Path.GetInvalidFileNameChars();
+            return new string(Primary.Name.Select(c=>Array.IndexOf(invalid,c)<0?c:'_').ToArray());
+        }
+
+        static List<string> BuildBundleFileList(string safeName,bool specMode,AnalysisResult main){
+            var files=new List<string>{"analysis.png","spectrum.csv","summary.csv"};
+            if(main.Filtered!=null)files.Add(safeName+"_filtered.csv");
+            if(main.Fit!=null)files.Add(safeName+"_fit.csv");
+            if(specMode && main.Spectrogram!=null)files.Add(safeName+"_stft.csv");
+            files.Add("report.txt");
+            return files;
+        }
+
+        Bitmap CaptureAnalysisImage(){
+            int w=Math.Max(1,left.Width),h=Math.Max(1,left.Height),header=Px(40);
+            var image=new Bitmap(w,h+header);
+            using(var g=Graphics.FromImage(image)){
+                g.Clear(UiTheme.Current.SurfaceBack);
+                using(var b=new SolidBrush(UiTheme.Current.TextPrimary))g.DrawString("信号分析   /   "+interval.Text,UiTheme.CardTitle,b,6,6);
+                if(left.Width>0 && left.Height>0){
+                    using(var body=new Bitmap(left.Width,left.Height)){left.DrawToBitmap(body,left.ClientRectangle);g.DrawImageUnscaled(body,0,header);}
+                }
+            }
+            return image;
         }
 
         internal string WriteAnalysisBundle(string parentDirectory){
             if(Main==null)throw new InvalidOperationException("尚无可导出的结果。");
             if(string.IsNullOrWhiteSpace(parentDirectory))throw new ArgumentException("请选择有效的导出目录。");
             if(running!=null)throw new InvalidOperationException("分析正在计算，请在完成后导出。");
-            var invalid=Path.GetInvalidFileNameChars();
-            var safeName=new string(Primary.Name.Select(c=>Array.IndexOf(invalid,c)<0?c:'_').ToArray());
             var now=DateTime.Now;
+            var mainSnap=Main;var resultsSnap=Results;
+            string safeName=SafePrimaryName();
+            bool specMode=SpectrumPlot.SpectrogramMode,includePreNoise=preNoiseCompare.Checked;
+            var files=BuildBundleFileList(safeName,specMode,mainSnap);
+            var report=new StringWriter();
+            WriteBundleReport(report,now,files);
+            using(var captured=CaptureAnalysisImage())
+                return WriteAnalysisBundleCore(parentDirectory,now,safeName,captured,specMode,includePreNoise,report.ToString(),mainSnap,resultsSnap);
+        }
+
+        static string WriteAnalysisBundleCore(string parentDirectory,DateTime now,string safeName,Bitmap captured,bool specMode,bool includePreNoise,string reportText,AnalysisResult main,AnalysisResult[] results){
             var parent=Directory.CreateDirectory(parentDirectory).FullName;
             var basePath=Path.Combine(parent,"Analysis_"+safeName+"_"+now.ToString("yyyyMMdd_HHmmss",CultureInfo.InvariantCulture));
             return PublishBundle(basePath,1000,staging=>{
-                var files=new List<string>();
-                Action<string,string> write=(kind,name)=>{
-                    WriteExport(kind,Path.Combine(staging,name));
-                    files.Add(name);
-                };
-                write("分析图","analysis.png");
-                write("叠加频谱","spectrum.csv");
-                write("多通道汇总","summary.csv");
-                if(Main.Filtered!=null)write("滤波波形",safeName+"_filtered.csv");
-                if(Main.Fit!=null)write("拟合曲线",safeName+"_fit.csv");
-                if(SpectrumPlot.SpectrogramMode && Main.Spectrogram!=null)write("时频数据",safeName+"_stft.csv");
-                files.Add("report.txt");
+                WriteExportCore("分析图",Path.Combine(staging,"analysis.png"),captured,specMode,includePreNoise,main,results);
+                WriteExportCore("叠加频谱",Path.Combine(staging,"spectrum.csv"),null,specMode,includePreNoise,main,results);
+                WriteExportCore("多通道汇总",Path.Combine(staging,"summary.csv"),null,specMode,includePreNoise,main,results);
+                if(main.Filtered!=null)WriteExportCore("滤波波形",Path.Combine(staging,safeName+"_filtered.csv"),null,specMode,includePreNoise,main,results);
+                if(main.Fit!=null)WriteExportCore("拟合曲线",Path.Combine(staging,safeName+"_fit.csv"),null,specMode,includePreNoise,main,results);
+                if(specMode && main.Spectrogram!=null)WriteExportCore("时频数据",Path.Combine(staging,safeName+"_stft.csv"),null,specMode,includePreNoise,main,results);
                 using(var fs=new FileStream(Path.Combine(staging,"report.txt"),FileMode.CreateNew,FileAccess.Write))
                 using(var writer=new StreamWriter(fs,new UTF8Encoding(true)))
-                    WriteBundleReport(writer,now,files);
-
+                    writer.Write(reportText);
             });
         }
 
@@ -845,14 +905,16 @@ namespace ArtCapture
             foreach(var file in files)w.WriteLine(file);
         }
         internal void WriteExport(string kind,string path){
-            var r=Main;if(r==null)throw new InvalidOperationException("尚无可导出的结果。");
-            if(kind=="分析图"){using(var image=new Bitmap(left.Width,left.Height+Px(40)))using(var g=Graphics.FromImage(image)){
-                g.Clear(UiTheme.Current.SurfaceBack);using(var b=new SolidBrush(UiTheme.Current.TextPrimary))g.DrawString("信号分析   /   "+interval.Text,UiTheme.CardTitle,b,6,6);
-                using(var body=new Bitmap(left.Width,left.Height)){left.DrawToBitmap(body,left.ClientRectangle);g.DrawImageUnscaled(body,0,Px(40));}
-                image.Save(path,ImageFormat.Png);}return;}
+            using(var captured=kind=="分析图"?CaptureAnalysisImage():null)
+                WriteExportCore(kind,path,captured,SpectrumPlot.SpectrogramMode,preNoiseCompare.Checked,Main,Results);
+        }
+
+        static void WriteExportCore(string kind,string path,Bitmap captured,bool specMode,bool preNoiseChecked,AnalysisResult r,AnalysisResult[] results){
+            if(r==null)throw new InvalidOperationException("尚无可导出的结果。");
+            if(kind=="分析图"){captured.Save(path,ImageFormat.Png);return;}
             if(kind=="滤波波形" && !Path.GetFileNameWithoutExtension(path).EndsWith("_filtered",StringComparison.OrdinalIgnoreCase))throw new IOException("请使用 _filtered.csv 后缀另存滤波预览。");
             bool stftExport=kind=="时频数据";
-            if(stftExport && (!SpectrumPlot.SpectrogramMode || r.Spectrogram==null || !Path.GetFileName(path).EndsWith("_stft.csv",StringComparison.OrdinalIgnoreCase)))
+            if(stftExport && (!specMode || r.Spectrogram==null || !Path.GetFileName(path).EndsWith("_stft.csv",StringComparison.OrdinalIgnoreCase)))
                 throw new IOException("导出时频数据需要有效时频图，请使用 _stft.csv 后缀另存。");
             bool fitExport=kind=="拟合曲线";
             if(fitExport && (r.Fit==null || !Path.GetFileName(path).EndsWith("_fit.csv",StringComparison.OrdinalIgnoreCase)))
@@ -879,12 +941,12 @@ namespace ArtCapture
                             +","+Csv(r.Fit.FitCurve[i])+","+Csv(r.Fit.BaselineCurve[i])+","+Csv(r.Fit.FitResidual[i]));
                     return;
                 }
-                if(kind=="多通道汇总"){w.Write(Summary(","));return;}
+                if(kind=="多通道汇总"){w.Write(Summary(results,","));return;}
                 if(kind=="滤波波形"){w.WriteLine("Sample,Time_s,Filtered_mV,Residual_mV");for(int i=0;i<r.Filtered.Length;i++)w.WriteLine(i+","+Csv((i-r.Trace.Record.PreTriggerPoints)/(double)r.Trace.Record.SampleRateHertz)+","+Csv(r.Filtered[i])+","+Csv(r.Residual[i]));return;}
-                bool includePreNoise=preNoiseCompare.Checked && r.PreNoise!=null;
-                w.WriteLine("Frequency_Hz,"+string.Join(",",Results.Select(a=>a.Trace.Name+"_mVpk,"+a.Trace.Name+"_dBmV"))+",Floor_dBmV,Class"+(includePreNoise?",PreNoise_mVpk,PreNoise_dBmV":""));
+                bool includePreNoise=preNoiseChecked && r.PreNoise!=null;
+                w.WriteLine("Frequency_Hz,"+string.Join(",",results.Select(a=>a.Trace.Name+"_mVpk,"+a.Trace.Name+"_dBmV"))+",Floor_dBmV,Class"+(includePreNoise?",PreNoise_mVpk,PreNoise_dBmV":""));
                 var categories=r.Spectrum.Peaks.ToDictionary(p=>p.Bin,p=>p.Kind);
-                for(int i=0;i<r.Spectrum.Db.Length;i++){w.Write(Csv(i*r.Spectrum.Df));foreach(var a in Results)w.Write(","+Csv(a.Spectrum.Amplitude[i])+","+Csv(a.Spectrum.Db[i]));
+                for(int i=0;i<r.Spectrum.Db.Length;i++){w.Write(Csv(i*r.Spectrum.Df));foreach(var a in results)w.Write(","+Csv(a.Spectrum.Amplitude[i])+","+Csv(a.Spectrum.Db[i]));
                     string name;categories.TryGetValue(i,out name);w.Write(","+Csv(r.Spectrum.Floor[i])+","+name);
                     if(includePreNoise)w.Write(","+Csv(r.PreNoise.Amplitude[i])+","+Csv(r.PreNoise.Db[i]));
                     w.WriteLine();}

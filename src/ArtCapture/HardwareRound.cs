@@ -356,7 +356,7 @@ namespace ArtCapture
             {
                 while (!scope.IsAttemptCancelled(ticket) && !DeadlineReached(round))
                 {
-                    if (master != null && master != use && master.Card.UsesSoftwareTrigger && master.Row.Error != null)
+                    if (master != null && master != use && master.Row.Error != null)
                     {
                         use.Row.Error = "主卡触发失败";
                         return;
@@ -389,7 +389,7 @@ namespace ArtCapture
             }
             if (master != null && use != master)
             {
-                while (!master.TriggeredInTime && !DeadlineReached(round) && !scope.IsAttemptCancelled(ticket))
+                while (!master.TriggeredInTime && master.Row.Error == null && !DeadlineReached(round) && !scope.IsAttemptCancelled(ticket))
                     Thread.Sleep(TriggerPollDelay(round, 5));
                 if (!master.TriggeredInTime)
                 {

@@ -18,11 +18,37 @@ namespace ArtCapture
         public double[] Data;
         public string Label;
         public bool Inverted;
+        public double Multiplier = 1.0;
         public double Sign { get { return Inverted ? -1.0 : 1.0; } }
+        public double Scale { get { return (Inverted ? -1.0 : 1.0) * SanitizeMultiplier(Multiplier); } }
+
+        internal static double SanitizeMultiplier(double value)
+        {
+            return double.IsNaN(value) || double.IsInfinity(value) || value <= 0 ? 1.0 : value;
+        }
+
+        internal static bool IsScaled(double multiplier)
+        {
+            return Math.Abs(SanitizeMultiplier(multiplier) - 1.0) > 1e-12;
+        }
+
+        internal static string FormatMultiplier(double multiplier)
+        {
+            return "×" + SanitizeMultiplier(multiplier).ToString("0.######", CultureInfo.InvariantCulture);
+        }
 
         internal static string ChannelCaption(int channel, bool inverted)
         {
-            return "CH" + channel + (inverted ? "(反)" : "");
+            return ChannelCaption(channel, inverted, 1.0);
+        }
+
+        internal static string ChannelCaption(int channel, bool inverted, double multiplier)
+        {
+            bool scaled = IsScaled(multiplier);
+            if (!inverted && !scaled) return "CH" + channel;
+            if (inverted && !scaled) return "CH" + channel + "(反)";
+            if (!inverted) return "CH" + channel + "(" + FormatMultiplier(multiplier) + ")";
+            return "CH" + channel + "(反" + FormatMultiplier(multiplier) + ")";
         }
 
         internal static void ApplyPolarity(bool inverted, ref double low, ref double high)
@@ -31,6 +57,14 @@ namespace ArtCapture
             double rawLow = low;
             low = -high;
             high = -rawLow;
+        }
+
+        internal static void ApplyTransform(bool inverted, double multiplier, ref double low, ref double high)
+        {
+            double factor = SanitizeMultiplier(multiplier);
+            low *= factor;
+            high *= factor;
+            ApplyPolarity(inverted, ref low, ref high);
         }
 
         // The card supplies the color. In a multi-channel overlay the channel supplies the stroke.
@@ -176,7 +210,7 @@ namespace ArtCapture
             SampleExtrema.For(line.Data).Find(firstValue, to, out lowIndex, out highIndex);
             low = line.Data[lowIndex];
             high = line.Data[highIndex];
-            WaveTrace.ApplyPolarity(line.Inverted, ref low, ref high);
+            WaveTrace.ApplyTransform(line.Inverted, line.Multiplier, ref low, ref high);
             return true;
         }
 
@@ -223,7 +257,11 @@ namespace ArtCapture
 
         public static float Y(Rectangle a, double v, double min, double max)
         {
-            return a.Bottom - (float)((v - min) / (max - min) * a.Height);
+            double span = max - min;
+            if (span <= 0 || double.IsNaN(v) || double.IsInfinity(v))
+                return a.Bottom - a.Height * 0.5f;
+            double fraction = Math.Max(-2, Math.Min(3, (v - min) / span));
+            return a.Bottom - (float)(fraction * a.Height);
         }
 
         static double Tick(double rough)
@@ -240,8 +278,10 @@ namespace ArtCapture
 
         public Rectangle DrawMeasured(Graphics g, Rectangle area, Font font, bool focus, out double min, out double max)
         {
+            var previousHint = g.TextRenderingHint;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            if (previousHint != TextRenderingHint.AntiAliasGridFit)
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var t = Theme;
             if (FixedMin.HasValue && FixedMax.HasValue)
             {
@@ -387,6 +427,7 @@ namespace ArtCapture
                 DrawMarkerLabel(g, box, font, "A", t.Warning);
             }
             g.Restore(state);
+            g.TextRenderingHint = previousHint;
             return area;
         }
 
@@ -413,35 +454,46 @@ namespace ArtCapture
             int last = (int)Math.Min(line.Data.Length - 1, Math.Max(-1, Math.Ceiling(ToSample(line.Record, Last))));
             if (last < first)
                 return;
-            var pts = new List<PointF>();
-            Action<int> add = delegate (int i)
-            {
-                pts.Add(new PointF(X(a, ToAxis(line.Record, i)), Y(a, line.Sign * line.Data[i], min, max)));
-            };
-            int bucket = Math.Max(1, (int)Math.Ceiling((last - first + 1.0) / Math.Max(1, a.Width)));
-            var extrema = SampleExtrema.For(line.Data);
-            for (int i = first; i <= last; i += bucket)
-            {
-                int end = Math.Min(last, i + bucket - 1), lo = i, hi = i;
-                if (end > i) extrema.Find(i, end, out lo, out hi);
-
-                add(i);
-                int u = Math.Min(lo, hi), v = Math.Max(lo, hi);
-                if (u > i && u < end)
-                    add(u);
-                if (v > i && v < end && v != u)
-                    add(v);
-                if (end > i)
-                    add(end);
-            }
-
+            int capacity = Math.Min(last - first + 1, Math.Max(16, a.Width * 4));
+            var pts = new List<PointF>(capacity);
             using (var pen = line.CreatePen(Theme, weight))
             {
-                if (pts.Count > 1)
-                    g.DrawLines(pen, pts.ToArray());
-                else
-                    using (var b = new SolidBrush(pen.Color))
-                        g.FillEllipse(b, pts[0].X - 3, pts[0].Y - 3, 6, 6);
+                Action flush = delegate
+                {
+                    if (pts.Count > 1)
+                        g.DrawLines(pen, pts.ToArray());
+                    else if (pts.Count == 1)
+                        using (var b = new SolidBrush(pen.Color))
+                            g.FillEllipse(b, pts[0].X - 3, pts[0].Y - 3, 6, 6);
+                    pts.Clear();
+                };
+                Action<int> add = delegate (int i)
+                {
+                    double val = line.Scale * line.Data[i];
+                    if (double.IsNaN(val) || double.IsInfinity(val))
+                    {
+                        flush();
+                        return;
+                    }
+                    pts.Add(new PointF(X(a, ToAxis(line.Record, i)), Y(a, val, min, max)));
+                };
+                int bucket = Math.Max(1, (int)Math.Ceiling((last - first + 1.0) / Math.Max(1, a.Width)));
+                var extrema = SampleExtrema.For(line.Data);
+                for (int i = first; i <= last; i += bucket)
+                {
+                    int end = Math.Min(last, i + bucket - 1), lo = i, hi = i;
+                    if (end > i) extrema.Find(i, end, out lo, out hi);
+
+                    add(i);
+                    int u = Math.Min(lo, hi), v = Math.Max(lo, hi);
+                    if (u > i && u < end)
+                        add(u);
+                    if (v > i && v < end && v != u)
+                        add(v);
+                    if (end > i)
+                        add(end);
+                }
+                flush();
             }
         }
 

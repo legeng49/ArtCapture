@@ -360,7 +360,9 @@ namespace ArtCapture
                     previous=stop;
                     if(begin>end)continue;
                     int min,max;index.Find(begin,end,out min,out max);
-                    foreach(int k in min==max?new[]{min}:min<max?new[]{min,max}:new[]{max,min})points.Add(new PointF(X(k-offset),y(v[k])));
+                    if(min==max){points.Add(new PointF(X(min-offset),y(v[min])));}
+                    else if(min<max){points.Add(new PointF(X(min-offset),y(v[min])));points.Add(new PointF(X(max-offset),y(v[max])));}
+                    else{points.Add(new PointF(X(max-offset),y(v[max])));points.Add(new PointF(X(min-offset),y(v[min])));}
                 }
                 if(points.Count<2)continue;
                 if(j==baseSeries){var polygon=new List<PointF>(points){new PointF(points[points.Count-1].X,a.Bottom),new PointF(points[0].X,a.Bottom)};
