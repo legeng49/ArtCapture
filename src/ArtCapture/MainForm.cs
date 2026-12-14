@@ -93,6 +93,12 @@ namespace ArtCapture
             Font = uiFont;
             AutoScaleMode = AutoScaleMode.Font;
             Text = session.WindowTitle;
+            try
+            {
+                Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (appIcon != null) Icon = appIcon;
+            }
+            catch { }
             BackColor = Color.FromArgb(243, 244, 246);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(Px(540), Px(420));

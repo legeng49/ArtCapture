@@ -19,6 +19,7 @@
     <GenerateSerializationAssemblies>Off</GenerateSerializationAssemblies>
     <AppConfig>App.config</AppConfig>
     <ApplicationManifest>Properties\app.manifest</ApplicationManifest>
+    <ApplicationIcon>Properties\app.ico</ApplicationIcon>
     <OfficialFrameworkRoot>$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\</OfficialFrameworkRoot>
     <LocalFrameworkRoot>$(MSBuildProjectDirectory)\..\..\refs\pkg\build\</LocalFrameworkRoot>
     <Net48RefDir Condition="Exists('$(OfficialFrameworkRoot).NETFramework\v4.8\System.Windows.Forms.dll')">$(OfficialFrameworkRoot).NETFramework\v4.8\</Net48RefDir>
