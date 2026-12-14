@@ -72,11 +72,15 @@ namespace ArtCapture
             openCsv.Name = "openCsv";
             toolbarTips.SetToolTip(openCsv, "离线回看 1～5 张卡的波形 (Ctrl+O)");
             checkUpdate=Command("检查更新",ShowUpdateDialog); checkUpdate.Name="checkUpdate";
+            tutorialButton = Command("新手教程", ShowTutorialDialog);
+            tutorialButton.Name = "tutorialButton";
+            tutorialButton.Role = ButtonRole.Primary;
+            toolbarTips.SetToolTip(tutorialButton, "打开新手教程与基础功能引导 (F1)");
             editSettingsButton = Command("返回修改设置", EditSettingsFull);
             editSettingsButton.Name = "editSettingsButton";
             editSettingsButton.Role = ButtonRole.Primary;
             editSettingsButton.Visible = false;
-            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv, checkUpdate, editSettingsButton });
+            bar.Controls.AddRange(new Control[] { autoSaveCsv, openCsv, checkUpdate, tutorialButton, editSettingsButton });
         }
 
         void LayoutStatusButtons(int gap, int y)
@@ -85,9 +89,10 @@ namespace ArtCapture
             autoSaveCsv.SetBounds(right - Px(83), y, Px(80), Px(24));
             openCsv.SetBounds(autoSaveCsv.Left - Px(79), y, Px(76), Px(24));
             checkUpdate.SetBounds(openCsv.Left-Px(92),y,Px(89),Px(24));
+            tutorialButton.SetBounds(checkUpdate.Left - Px(83), y, Px(80), Px(24));
             actionNote.AutoEllipsis = true;
             int width = editSettingsButton.Parent.ClientSize.Width;
-            int statusRight = checkUpdate.Left;
+            int statusRight = tutorialButton.Left;
             int noteLeft = gap;
             if (width < Px(650))
             {
@@ -105,7 +110,7 @@ namespace ArtCapture
                     editSettingsButton.SetBounds(gap, y - modeCombo.Height - Px(4), Px(112), modeCombo.Height);
                 else
                 {
-                    editSettingsButton.SetBounds(checkUpdate.Left - Px(116), y, Px(112), Px(24));
+                    editSettingsButton.SetBounds(tutorialButton.Left - Px(116), y, Px(112), Px(24));
                     statusRight = editSettingsButton.Left;
                 }
             }

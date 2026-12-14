@@ -110,6 +110,7 @@
   <ItemGroup>
     <Compile Include="GitHubUpdater.cs" />
     <Compile Include="UpdateDialog.cs" />
+    <Compile Include="TutorialDialog.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LaunchRequest.cs" />
     <Compile Include="AppSession.cs" />

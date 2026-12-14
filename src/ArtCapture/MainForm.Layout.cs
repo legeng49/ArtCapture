@@ -109,6 +109,7 @@ namespace ArtCapture
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.F1) { ShowTutorialDialog(); return true; }
             if (keyData == Keys.F6 && softTriggerButton.Enabled) { softTriggerButton.PerformClick(); return true; }
             if (keyData == Keys.Escape && draggedCard != null) { CancelCardDrag(); return true; }
             if (analysis != null)
